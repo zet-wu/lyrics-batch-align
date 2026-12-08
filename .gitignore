@@ -1,0 +1,21 @@
+# Environments & secrets
+.venv/
+.env
+.env.*
+*.env.local
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Heavy local model weights, audio copies & compiled runtimes
+models/
+reports/
+runtime/
+datasets/
+
+# Experiment runs & temporary logs
+runs/
+*.log

@@ -1,0 +1,160 @@
+{
+  "model": "Qwen4-35B-A3B-UD-Q6_K_XL",
+  "reasoning_effort": "low",
+  "visual_cases": [
+    {
+      "id": "01_game_notes_pitch_gap",
+      "title": "GAME 音符轨 + 气口空白 + 单元错位定位",
+      "image": "01_game_notes_s10_plot.png",
+      "latency_s": 8.77,
+      "usage": {
+        "prompt_tokens": 2014,
+        "completion_tokens": 1028,
+        "total_tokens": 3042,
+        "reasoning_tokens": 0,
+        "cached_tokens": 0
+      },
+      "reasoning_preview": "用户需要我读声谱图时间轴，输出 JSON。我需要观察顶部时间标尺（8.75s 到 11.25s，每格 0.25s 主刻度，次刻度 0.05s 左右）。\n\n观察 NOTE 轨：A4、G4、A4、E4、D4，然后是一个标注 \"GAP 340ms\" 的空白区，之后是 E4、F4、E4、C4。GAP 区在 D4 终点之后到 E4 起点之前。看时间标尺，D4 终点大约在 9.85s 左右，GAP 区从约 9.85s 到 10.20s 左右。标尺上 9.75s 和 10.00s 之间，GAP 蓝色框大约从 9.85 到 10.20。GAP 340ms 即 0.34s，符合 9.85→10.19 左右。我取 [9.85, 10.20]。\n\n单元 4（橙色）横跨 E4 和 D4 两个音符（从约 9.25s 到 9.85s）。它的右边界相比 D4 终点偏晚还是偏早？看 UNIT 4 橙色块右边界大约在 9.85s 附近，与 D4 终点（约 9.85s）对齐或略晚？观察图，D4 音符终点在 9.85s 左右，UNIT4 右边界也在 9.85s 左右，但红色 unit5 块在 9.85-9.9 之间。实际上 UNIT4 右边界似乎与 D4 终点对齐或略偏晚一点。题目问\"偏晚还是偏早\"，结合 unit5 红色极短块落在 GAP 区，说明 unit4 右边界可能延伸到了 GAP 起点之后？看图 unit4 ",
+      "content": "{\"gap_range_s\":[9.85,10.20],\"unit4_notes\":[\"E4\",\"D4\"],\"unit4_end_issue\":\"偏晚\",\"unit5_diagnosis\":\"红色极短块落在 GAP 无声空白区（无 RMS 能量、无音符），属于错位；应移到 GAP 之后的 E4 音符区间（约 10.20s 起的 E4）。\",\"unit6_true_onset_s\":10.20,\"reasoning\":\"顶部标尺每主格 0.25s。NOTE 轨在 D4 之后有标注 GAP 340ms 的空白框，约 9.85–10.20s，RMS 在此处也明显跌落为零。UNIT4 橙色块覆盖 E4 与 D4 两音符，其右边界略越过 D4 终点（偏晚）。红色 UNIT5 极短块正落在该 GAP 无声区，应归入其后 E4。GAP 后第一个 E4 起点约 10.20s，即 UNIT6 真实起音点。\"}",
+      "ground_truth": {
+        "gap_range_s": [
+          9.82,
+          10.16
+        ],
+        "unit4_notes": [
+          "E4",
+          "D4"
+        ],
+        "unit5_should_move_to_d4_s": [
+          9.48,
+          9.82
+        ],
+        "unit6_true_onset_s": 10.16
+      }
+    },
+    {
+      "id": "02_compare_tracks_divergence",
+      "title": "多模型对比图（CUR vs A + DIF 橙色分歧条）判优",
+      "image": "02_compare_L38.png",
+      "latency_s": 2.13,
+      "usage": {
+        "prompt_tokens": 1313,
+        "completion_tokens": 221,
+        "total_tokens": 1534,
+        "reasoning_tokens": 0,
+        "cached_tokens": 50
+      },
+      "reasoning_preview": "",
+      "content": "{\"unit6_better_track\":\"A\",\"unit6_true_onset_s\":157.9,\"unit14_true_end_s\":161.7,\"unit14_better_track\":\"tie\",\"reasoning\":\"在 157.8s–158.1s 之间，RMS 曲线在约 157.9s 处有一个明显的低谷，随后能量迅速回升，声谱图也在此处显示出清晰的谐波起音。对比 CUR 和 A 轨道，单元 6 的起点：CUR 约在 158.0s，A 约在 157.9s。因此 A 轨道的起点对齐更准确，真实起音约为 157.9s。对于单元 14，声谱图中的谐波结构和 RMS 的能量衰减均在 161.7s 左右归零。CUR 与 A 轨道的终点均在此处结束，两者与实际尾音的贴合程度相当，故为平局。\"}",
+      "ground_truth": {
+        "unit6_better_track": "A",
+        "unit6_true_onset_s": 158.04,
+        "unit14_true_end_s": 161.58
+      }
+    },
+    {
+      "id": "03_sokuon_occlusion_zoom",
+      "title": "促音闭塞带精确边界定位（放大窗）",
+      "image": "03_zoom_L36_soku.png",
+      "latency_s": 5.38,
+      "usage": {
+        "prompt_tokens": 1358,
+        "completion_tokens": 657,
+        "total_tokens": 2015,
+        "reasoning_tokens": 0,
+        "cached_tokens": 50
+      },
+      "reasoning_preview": "用户需要我读声谱图。观察 RMS 曲线和声谱谐波。在 147.6s 附近 RMS 贴底，谐波中断。看顶部标尺：147.6s 标尺线在中间偏右。RMS 低谷大约从 147.55s 到 147.65s 左右贴底。声谱谐波在 147.55-147.65 中断。下一音节再起音在 147.65s 左右谐波和 RMS 同时抬升。\n\n单元 4 当前终点 147.78s，但实际闭塞静音在 147.6-147.65 就结束了，147.65 之后已经是下一音节 5 的谐波（清晰谐波重新出现）。所以单元 4 把后续音节的一部分也包含进去了，边界过晚。短停顿型促音规则下，4/5 共同边界应放在再起音点，约 147.65s。\n\n让我精确读标尺。标尺主刻度 147.6s，次刻度每 0.1s？顶部有 147s,147.2s,147.4s,147.6s,147.8s,148s，中间还有次刻度线每 0.1s。RMS 低谷中心约在 147.6s 标尺线处，贴底范围约 147.55–147.65。再起音约 147.65。\n\n单元 4 棕色块从约 147.55 到 147.78。但 147.65 后已是音节 5 的谐波，所以 4 包含了 5 的起始部分，边界过晚。建议改到 147.65。\n\n输出 JSON。",
+      "content": "{\"occlusion_range_s\":[147.55,147.65],\"next_onset_s\":147.65,\"suggested_4_5_boundary_s\":147.65,\"issue\":\"单元4的终点147.78s过晚，把下一音节5的再起音谐波与RMS抬升段（约147.65s起）错误地划入了促音单元4，导致4/5边界越过了真实闭塞结束点。\",\"reasoning\":\"顶部标尺下，RMS在147.55–147.65s贴底且声谱谐波完全中断，构成清晰静音闭塞带；约147.65s起谐波与RMS同时重新抬升，为下一音节再起音。短停顿型促音的4/5共同边界应落在再起音点，故建议修正到147.65s，而非当前的147.78s。\"}",
+      "ground_truth": {
+        "occlusion_range_s": [
+          147.56,
+          147.65
+        ],
+        "next_onset_s": 147.65,
+        "suggested_4_5_boundary_s_range": [
+          147.65,
+          147.69
+        ]
+      }
+    },
+    {
+      "id": "04_continuous_vowel_pitch_step",
+      "title": "连续元音内界：音高阶跃 + RMS 低谷 vs 错位边界",
+      "image": "04_second_long_L40.png",
+      "latency_s": 6.91,
+      "usage": {
+        "prompt_tokens": 1351,
+        "completion_tokens": 861,
+        "total_tokens": 2212,
+        "reasoning_tokens": 0,
+        "cached_tokens": 50
+      },
+      "reasoning_preview": "用户需要我读声谱图。先看时间标尺：顶部 192.8s 在中间偏左，193s 在右侧，范围 192.65–193.15s。RMS 曲线最明显的低谷在 192.8s 略左一点，约 192.78s 附近，对应图中 RMS 下凹最低点。基频黄带在 192.8s 右侧一点发生向上阶跃，约 192.82–192.85s 之间，看黄带从较低位置跳升到较高位置，大约在 192.83s 左右。当前边界 192.87s 是否合理？规则优先看音高转折。音高向上阶跃发生在约 192.83s，而 RMS 低谷在 192.78s。边界应放在音高转折处更合理，即约 192.83s。当前 192.87s 偏右，不太合理。建议调整到 192.83s 左右。\n\n让我核对坐标像素。图宽约 2338px 对应 0.5s？顶部刻度：192.8s 标记在 x≈805，193s 在 x≈1620。差 815px 对应 0.2s，即 4075px/s。左端 192.65s 对应 x≈805-0.15*4075≈805-611≈194px？嗯不太对，但大致。RMS 低谷在 x≈750，对应 192.8 - (805-750)/4075 ≈ 192.8 - 0.0135 ≈ 192.786s。音高黄带阶跃在 x≈760-770 附近黄带跳升，约 192.79-192.80s？观察黄带：左侧黄带在 0.2k 略下，到中间某处向上跳。看",
+      "content": "{\"rms_valley_s\":192.78,\"pitch_step_s\":192.8,\"current_boundary_ok\":false,\"suggested_2_3_boundary_s\":192.8,\"reasoning\":\"RMS 曲线在约 192.78s 出现最明显的局部低谷；底部 0.2kHz 附近最亮黄带（基频）在约 192.80s 发生明显的向上阶跃。按连续合并发音优先看音高转折的规则，单元 2/3 边界应落在该音高跳变处约 192.80s，当前 192.87s 偏右，不合理，建议调整到 192.80s。\"}",
+      "ground_truth": {
+        "rms_valley_s": 192.785,
+        "pitch_step_s": 192.795,
+        "current_boundary_ok": false,
+        "suggested_2_3_boundary_s_range": [
+          192.78,
+          192.81
+        ]
+      }
+    },
+    {
+      "id": "05_backing_vocal_onset_tail",
+      "title": "背景人声轨起音与持续元音衰减读数",
+      "image": "05_bg52_you.png",
+      "latency_s": 4.04,
+      "usage": {
+        "prompt_tokens": 1280,
+        "completion_tokens": 481,
+        "total_tokens": 1761,
+        "reasoning_tokens": 0,
+        "cached_tokens": 50
+      },
+      "reasoning_preview": "用户需要我读取声谱图顶部时间标尺，确定三个关键时间点。我需要观察顶部刻度：252.4s、252.6s、252.8s、253s，每个主刻度之间有次刻度（每0.1s一个竖线？看图像主刻度间隔约0.2s，中间有次刻度即0.1s间隔）。\n\n观察RMS曲线：左侧最明显的低谷出现在252.6s之前一点，大约在252.55s左右（曲线在252.4s后下降，到252.5-252.6之间有个深谷）。看刻度，252.4s在左，往右次刻度252.5s，再252.6s。低谷最低点大约在252.55s附近。\n\n低谷之后新音节抬升达峰：曲线随后上升，在252.6s稍后达到一个峰，约252.65s。\n\n右侧持续能量从平台明显衰减滑落：在252.8s之后平台维持，到约252.9s开始下滑，253s前降到较低。衰减起点大约252.9s。\n\n我给出数值：left_valley_s≈252.55，onset_peak_s≈252.65，tail_decay_start_s≈252.9。reasoning简述。\n\n输出纯JSON。",
+      "content": "{\"left_valley_s\":252.55,\"onset_peak_s\":252.65,\"tail_decay_start_s\":252.9,\"reasoning\":\"顶部标尺主刻度为252.4/252.6/252.8/253s，次刻度间隔0.1s。RMS曲线在252.5–252.6s间出现左侧最深低谷，约252.55s；随后抬升在252.6s稍后达峰，约252.65s；右侧能量在252.8s后维持平台，至约252.9s开始明显下滑衰减。\"}",
+      "ground_truth": {
+        "left_valley_s": 252.52,
+        "onset_peak_s": 252.57,
+        "tail_decay_start_s": 252.87
+      }
+    }
+  ],
+  "tool_probe": {
+    "id": "06_multimodal_tool_call_probe",
+    "latency_s": 1.38,
+    "usage": {
+      "prompt_tokens": 1507,
+      "completion_tokens": 116,
+      "total_tokens": 1623,
+      "reasoning_tokens": 0,
+      "cached_tokens": 0
+    },
+    "tool_calls": [
+      {
+        "name": "edit_timing",
+        "arguments": {
+          "project_id": "demo_proj",
+          "expected_revision": "rev_01",
+          "operations": [
+            {
+              "op": "set_ruby_time",
+              "ruby_id": "r4",
+              "end_ms": 147590
+            },
+            {
+              "op": "set_ruby_time",
+              "ruby_id": "r5",
+              "begin_ms": 147590
+            }
+          ]
+        }
+      }
+    ],
+    "content": "",
+    "reasoning_preview": ""
+  }
+}
