@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +19,7 @@ from .config import AgentConfig
 from .deepseek_search import DeepSeekSearchClient
 from .inner_loop import InnerAgentLoop, InnerLoopResult
 from .llm_client import OpenAICompatLLMClient
-from .mcp_client import StudioMCPClient
+from .mcp_client import MCPToolResult, StudioMCPClient
 from .tool_router import ToolRouter, resolve_allowed_tools
 
 
@@ -77,13 +78,49 @@ def _match_model_id(models: list[dict[str, Any]], query: str) -> dict[str, Any] 
     return None
 
 
+def _extract_ttml_xml(res: MCPToolResult) -> str | None:
+    """Extract clean TTML XML payload from MCP tool results that may prepend a JSON metadata text block."""
+    for part in res.text_parts:
+        stripped = part.strip()
+        if stripped.startswith("<tt") or stripped.startswith("<?xml"):
+            return stripped
+    combined = res.combined_text.strip()
+    if not combined:
+        return None
+    for marker in ("<?xml", "<tt "):
+        idx = combined.find(marker)
+        if idx != -1:
+            return combined[idx:].strip()
+    idx = combined.find("<tt>")
+    if idx != -1:
+        return combined[idx:].strip()
+    return combined
+
+
+def _is_valid_xml(xml_text: str | None) -> bool:
+    if not xml_text:
+        return False
+    try:
+        ET.fromstring(xml_text)
+        return True
+    except ET.ParseError:
+        return False
+
+
 def validate_lyrics_structure(lines: list[dict[str, Any]]) -> dict[str, Any]:
     non_positive = 0
     overlaps = 0
     short_gaps = 0
     missing = 0
     total_leaves = 0
+    bg_count = 0
+    bg_skip_count = 0
     for line in lines:
+        is_bg = bool(line.get("background_of") or line.get("is_background"))
+        if is_bg:
+            bg_count += 1
+            if line.get("skip_alignment"):
+                bg_skip_count += 1
         leaves = extract_reading_leaves(line)
         prev_end: int | None = None
         for leaf in leaves:
@@ -108,6 +145,8 @@ def validate_lyrics_structure(lines: list[dict[str, Any]]) -> dict[str, Any]:
         "non_positive_duration": non_positive,
         "inline_overlaps": overlaps,
         "short_gaps_lt_100ms": short_gaps,
+        "background_line_count": bg_count,
+        "background_skip_alignment_count": bg_skip_count,
         "clean": (missing == 0 and non_positive == 0 and overlaps == 0 and short_gaps == 0),
     }
 
@@ -373,7 +412,62 @@ class OuterPipeline:
             if job_id:
                 self.studio.call_tool("acknowledge_job", {"job_id": str(job_id), "state": "applied"})
 
+        # Wait for any auto-chained GAME pitch analysis job before starting backing recompute,
+        # otherwise Studio returns job_slot_busy while the pitch job holds the single job slot.
+        jobs = self.studio.call_tool("list_jobs", {"project_id": project_id, "kind": "pitch", "limit": 5}).parsed_json or {}
+        for j in jobs.get("items") or []:
+            if j.get("status") in {"queued", "running"}:
+                self.studio.poll_job(str(j.get("job_id") or j["id"]))
+
         if extract_backing and backing_item:
+            diags = set(backing_item.get("diagnostics") or [])
+            bg_cfg = backing_item.get("backing_config") or {}
+            if "no_vocal_evidence" in diags and bg_cfg.get("stft_mid", True) is not False:
+                # Zero re-inference recompute of cached backing track without STFT mid-mask.
+                retry_args = {
+                    "project_id": project_id,
+                    "model_id": self.config.primary_vocal_model,
+                    "extract_backing": True,
+                    "backing_stft_mid": False,
+                    "auto_analyze_pitch": False,
+                }
+                retry_res = self.studio.call_tool("start_vocal_separation", retry_args)
+                retry_sep = retry_res.parsed_json or {}
+                if retry_res.is_error or not retry_sep.get("job_id"):
+                    # If the job slot was still busy, wait for any active job and retry once.
+                    active_jobs = self.studio.call_tool("list_jobs", {"project_id": project_id, "limit": 5}).parsed_json or {}
+                    for aj in active_jobs.get("items") or []:
+                        if aj.get("status") in {"queued", "running"}:
+                            self.studio.poll_job(str(aj.get("job_id") or aj["id"]))
+                    retry_res = self.studio.call_tool("start_vocal_separation", retry_args)
+                    retry_sep = retry_res.parsed_json or {}
+                retry_job_id = retry_sep.get("job_id")
+                if retry_job_id:
+                    retry_status = self.studio.poll_job(str(retry_job_id))
+                    if retry_status.get("status") == "succeeded":
+                        vocals_retry = (
+                            self.studio.call_tool(
+                                "list_vocal_results",
+                                {"project_id": project_id, "detail": "full"},
+                            ).parsed_json
+                            or {}
+                        )
+                        retry_items = vocals_retry.get("items") or []
+                        updated_backing = next(
+                            (
+                                i
+                                for i in retry_items
+                                if i.get("track_role") == "backing"
+                                and i.get("status") == "ready"
+                                and (i.get("backing_config") or {}).get("stft_mid") is False
+                            ),
+                            None,
+                        ) or next(
+                            (i for i in retry_items if i.get("track_role") == "backing" and i.get("status") == "ready"),
+                            None,
+                        )
+                        if updated_backing is not None:
+                            backing_item = updated_backing
             backing_id = str(backing_item["id"])
             bsegs = [
                 {"begin_ms": s.get("begin_ms", s.get("beginMs")), "end_ms": s.get("end_ms", s.get("endMs")), **({"id": s["id"]} if s.get("id") else {})}
@@ -389,12 +483,6 @@ class OuterPipeline:
                     "operations": [{"op": "replace_segments", "segments": bsegs}],
                 },
             )
-
-        # Wait for any auto-chained GAME pitch analysis job if queued/running.
-        jobs = self.studio.call_tool("list_jobs", {"project_id": project_id, "kind": "pitch", "limit": 5}).parsed_json or {}
-        for j in jobs.get("items") or []:
-            if j.get("status") in {"queued", "running"}:
-                self.studio.poll_job(str(j.get("job_id") or j["id"]))
         return lead_id, backing_id
 
     def _resolve_alignment_models(self) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -687,6 +775,8 @@ class OuterPipeline:
             image_injection_mode=self.config.image_injection_mode,
             max_images_in_context=policy.max_images_in_context,
             duplicate_repeat_limit=policy.duplicate_repeat_limit,
+            compact_threshold_tokens=policy.compact_threshold_tokens,
+            context_refresh_fn=lambda: self._build_live_context_snapshot(stage0.project_id),
             trace_path=run_dir / "trace_stage1_reading.jsonl",
         )
         system_prompt = (
@@ -839,6 +929,8 @@ class OuterPipeline:
                 image_injection_mode=self.config.image_injection_mode,
                 max_images_in_context=policy.max_images_in_context,
                 duplicate_repeat_limit=policy.duplicate_repeat_limit,
+                compact_threshold_tokens=policy.compact_threshold_tokens,
+                context_refresh_fn=lambda: self._build_live_context_snapshot(project_id),
                 trace_path=run_dir / f"trace_stage2_chunk_{chunk.chunk_index + 1:02d}.jsonl",
             )
             # Refresh current revision into brief when previous chunks edited the project.
@@ -858,6 +950,29 @@ class OuterPipeline:
             )
             results.append((chunk, res))
         return results
+
+    def _build_live_context_snapshot(self, project_id: str) -> str:
+        """Fetch compact live project state (current revision + line table) for post-compaction continuity."""
+        try:
+            revision, lines = self._fetch_all_lyrics(project_id)
+        except Exception as exc:
+            return f"（自动刷新项目状态失败：{exc}；请调用 `get_project_summary` / `get_lyrics` 获取最新修订）"
+        rows = [
+            "### 当前项目实时状态快照（压缩后自动刷新）",
+            f"- 最新 `revision`: `{revision}` | 总行数: `{len(lines)}`",
+            "| 行号 | line_id | 角色 | 范围 (ms) | skip_align | 正文 |",
+            "| ---: | :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for idx, ln in enumerate(lines, start=1):
+            lid = str(ln.get("id") or ln.get("line_id") or "")
+            is_bg = bool(ln.get("background_of") or ln.get("is_background"))
+            role = f"背景({ln.get('background_of')})" if is_bg else "主唱"
+            b, e = ln.get("begin_ms"), ln.get("end_ms")
+            rng = f"{b}-{e}" if b is not None and e is not None else "MISSING"
+            skip = "true" if ln.get("skip_alignment") else "false"
+            text = str(ln.get("text") or "").replace("|", "\\|")
+            rows.append(f"| L{idx} | `{lid}` | {role} | {rng} | {skip} | {text} |")
+        return "\n".join(rows)
 
     def run_unified_session(
         self,
@@ -886,6 +1001,8 @@ class OuterPipeline:
             image_injection_mode=self.config.image_injection_mode,
             max_images_in_context=policy.max_images_in_context,
             duplicate_repeat_limit=policy.duplicate_repeat_limit,
+            compact_threshold_tokens=policy.compact_threshold_tokens,
+            context_refresh_fn=lambda: self._build_live_context_snapshot(project_id),
             trace_path=run_dir / "trace_unified.jsonl",
         )
 
@@ -917,10 +1034,18 @@ class OuterPipeline:
                     "",
                     "### 已由 Stage 0 预完成的基线状态",
                     f"- `revision`: `{stage0.revision}`",
+                    f"- `vocal_result_id`: `{stage0.vocal_result_id}`",
+                    f"- `backing_result_id`: `{stage0.backing_result_id}`",
                     f"- `primary_job_id`: `{stage0.primary_job_id}`",
                     f"- `candidate_job_ids`: `{json.dumps(stage0.candidate_job_ids)}`",
                 ]
             )
+            paren_lines = _find_parenthesized_lines(stage0.lyrics_lines)
+            if paren_lines:
+                prompt_parts.append("")
+                prompt_parts.append(f"#### 原始文本含括号候选行（共 {len(paren_lines)} 行）")
+                for idx, lid, text in paren_lines:
+                    prompt_parts.append(f"- L{idx} (`{lid}`): {text}")
             if stage0.phonetics_summary:
                 prompt_parts.extend(
                     [
@@ -945,7 +1070,7 @@ class OuterPipeline:
                     "",
                     "当前未预跑 Stage 0，请自行调用 `get_project_summary` 查明项目现状，"
                     "连贯完成歌词导入/检索、分词注音、人声（与背景）分离、GAME 音符就绪确认、"
-                    "主轴对齐与读音审计、三轨对比与克制精调。",
+                    "主轴对齐与读音/背景结构核查、三轨对比与全曲可视化精调。",
                 ]
             )
 
@@ -996,16 +1121,28 @@ class OuterPipeline:
             encoding="utf-8",
         )
 
-        # Export editable_ttml (current Studio contract, full song by default) and optional exchange_ttml.
+        # Export clean editable_ttml and optional exchange_ttml (stripping any prepended MCP JSON metadata block).
         editable_res = self.studio.call_tool("get_lyrics", {"project_id": project_id, "format": "editable_ttml"})
         if editable_res.is_error or not editable_res.combined_text:
             editable_res = self.studio.call_tool("get_lyrics", {"project_id": project_id, "format": "ttml"})
-        if editable_res.combined_text and not editable_res.is_error:
-            (run_dir / "final_editable.ttml").write_text(editable_res.combined_text, encoding="utf-8")
+        editable_xml = _extract_ttml_xml(editable_res) if not editable_res.is_error else None
+        if editable_xml:
+            (run_dir / "final_editable.ttml").write_text(editable_xml, encoding="utf-8")
+            validation["editable_ttml_xml_valid"] = _is_valid_xml(editable_xml)
+            if not validation["editable_ttml_xml_valid"]:
+                validation["clean"] = False
+        else:
+            validation["editable_ttml_xml_valid"] = False
 
         exchange_res = self.studio.call_tool("get_lyrics", {"project_id": project_id, "format": "exchange_ttml"})
-        if exchange_res.combined_text and not exchange_res.is_error:
-            (run_dir / "final_exchange.ttml").write_text(exchange_res.combined_text, encoding="utf-8")
+        exchange_xml = _extract_ttml_xml(exchange_res) if not exchange_res.is_error else None
+        if exchange_xml:
+            (run_dir / "final_exchange.ttml").write_text(exchange_xml, encoding="utf-8")
+            validation["exchange_ttml_xml_valid"] = _is_valid_xml(exchange_xml)
+            if not validation["exchange_ttml_xml_valid"]:
+                validation["clean"] = False
+        else:
+            validation["exchange_ttml_xml_valid"] = False
 
         (run_dir / "validation.json").write_text(
             json.dumps(validation, ensure_ascii=False, indent=2),

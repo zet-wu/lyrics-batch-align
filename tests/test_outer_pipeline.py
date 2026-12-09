@@ -33,7 +33,8 @@ def test_execution_policy_presets_and_prompt_mapping():
     assert auto.stage_coupling == "unified"
     assert auto.session_mode == "continuous"
     assert auto.tool_policy == "full"
-    assert auto.max_images_in_context == 32
+    assert auto.max_images_in_context == 10
+    assert auto.compact_threshold_tokens == 272000
 
     cfg = AgentConfig(policy=auto)
     assert cfg.worker_prompt_path.name == "worker-autonomous.md"
@@ -437,4 +438,93 @@ def test_stage1_highlights_parenthesized_backing_candidates_and_config_defaults_
     assert "L1 (`L1`): 翼を広げて (Fly away)" in user_msg
     assert "L3 (`L3`): 光の中（ずっと）" in user_msg
     assert "L4" not in user_msg
+
+
+def test_stage3_extracts_clean_ttml_xml_from_multipart_mcp_result(tmp_path: Path):
+    class MultiPartTTMLStudio(_FakePipelineStudio):
+        def call_tool(self, name, arguments=None):
+            args = arguments or {}
+            if name == "get_lyrics" and args.get("format") in {"editable_ttml", "exchange_ttml"}:
+                fmt = args["format"]
+                return MCPToolResult(
+                    tool_name=name,
+                    is_error=False,
+                    text_parts=[
+                        json.dumps({"format": fmt, "revision": self.revision}),
+                        f'<tt xmlns="http://www.w3.org/ns/ttml"><body format="{fmt}"/></tt>',
+                    ],
+                    parsed_json=None,
+                )
+            return super().call_tool(name, arguments)
+
+    studio = MultiPartTTMLStudio()
+    pipe = OuterPipeline(AgentConfig(runs_dir=tmp_path), studio)
+    _, validation, _ = pipe.run_stage3_finalize("p1", tmp_path, apply_smooth=False)
+    editable = (tmp_path / "final_editable.ttml").read_text(encoding="utf-8")
+    exchange = (tmp_path / "final_exchange.ttml").read_text(encoding="utf-8")
+    assert editable.startswith("<tt ")
+    assert exchange.startswith("<tt ")
+    assert validation["editable_ttml_xml_valid"] is True
+    assert validation["exchange_ttml_xml_valid"] is True
+    assert validation["clean"] is True
+
+
+def test_stage0_retries_backing_with_stft_mid_false_on_no_vocal_evidence(tmp_path: Path):
+    class BackingFallbackStudio(_FakePipelineStudio):
+        def __init__(self):
+            super().__init__()
+            self.stft_mid_disabled = False
+            self.pitch_done = False
+
+        def poll_job(self, job_id: str, **kwargs):
+            if job_id == "pitch_1":
+                self.pitch_done = True
+            return {"job_id": job_id, "status": "succeeded"}
+
+        def call_tool(self, name, arguments=None):
+            args = arguments or {}
+            if name == "list_jobs":
+                self.calls.append((name, args))
+                items = [] if self.pitch_done else [{"job_id": "pitch_1", "status": "running"}]
+                return MCPToolResult(name, False, parsed_json={"items": items})
+            if name == "start_vocal_separation" and args.get("backing_stft_mid") is False:
+                assert self.pitch_done is True, "Must wait for auto-chained pitch job before backing recompute"
+                self.stft_mid_disabled = True
+            if name == "list_vocal_results":
+                self.calls.append((name, args))
+                old_backing = {
+                    "id": "voc1-backing-old",
+                    "track_role": "backing",
+                    "status": "ready",
+                    "backing_config": {"stft_mid": True},
+                    "diagnostics": ["no_vocal_evidence"],
+                    "segments": [{"begin_ms": 1000, "end_ms": 2000}],
+                }
+                items = [old_backing]
+                if self.stft_mid_disabled:
+                    items.append(
+                        {
+                            "id": "voc1-backing-new",
+                            "track_role": "backing",
+                            "status": "ready",
+                            "backing_config": {"stft_mid": False},
+                            "diagnostics": [],
+                            "segments": [{"begin_ms": 1000, "end_ms": 2500}],
+                        }
+                    )
+                items.append({"id": "voc1", "track_role": "vocal", "status": "ready", "segments": [{"begin_ms": 0, "end_ms": 3000}]})
+                return MCPToolResult(name, False, parsed_json={"items": items})
+            return super().call_tool(name, arguments)
+
+    studio = BackingFallbackStudio()
+    pipe = OuterPipeline(AgentConfig(runs_dir=tmp_path), studio)
+    lead_id, backing_id = pipe._ensure_vocal_and_pitch("p1", extract_backing=True)
+    assert lead_id == "voc1"
+    assert backing_id == "voc1-backing-new"
+    assert studio.stft_mid_disabled is True
+    sep_calls = [args for name, args in studio.calls if name == "start_vocal_separation"]
+    assert len(sep_calls) == 2
+    assert sep_calls[1]["backing_stft_mid"] is False
+    assert sep_calls[1]["auto_analyze_pitch"] is False
+
 
