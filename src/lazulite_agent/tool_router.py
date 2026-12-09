@@ -60,6 +60,10 @@ STANDARD_TOOLS: frozenset[str] = STAGE1_READING_TOOLS | STAGE2_REFINE_TOOLS | fr
 AUDIO_ONLY_TOOLS: frozenset[str] = frozenset({"get_audio_excerpt"})
 LINE_SCOPED_WRITE_TOOLS: frozenset[str] = frozenset({"edit_timing", "edit_lyrics"})
 ALIGNMENT_RUN_TOOLS: frozenset[str] = frozenset({"preview_alignment", "start_alignment"})
+ASYNC_JOB_START_TOOLS: frozenset[str] = frozenset(
+    {"start_alignment", "start_vocal_separation", "start_pitch_analysis"}
+)
+_TERMINAL_JOB_STATUSES: frozenset[str] = frozenset({"succeeded", "failed", "cancelled", "interrupted"})
 
 
 def resolve_allowed_tools(tool_policy: str, *, stage: str = "refine") -> frozenset[str] | None:
@@ -122,10 +126,29 @@ class ToolRouter:
         search: DeepSeekSearchClient | None = None,
         *,
         allow_audio_excerpt: bool = False,
+        auto_wait_jobs: bool = True,
+        job_poll_interval_s: float = 1.0,
+        job_poll_timeout_s: float = 600.0,
     ) -> None:
         self.studio = studio
         self.search = search
         self.allow_audio_excerpt = allow_audio_excerpt
+        self.auto_wait_jobs = auto_wait_jobs
+        self.job_poll_interval_s = job_poll_interval_s
+        self.job_poll_timeout_s = job_poll_timeout_s
+        self._unscoped_background_job_ids: set[str] = set()
+
+    @staticmethod
+    def _is_unscoped_background_alignment(arguments: dict[str, Any]) -> bool:
+        has_scope = any(
+            bool(arguments.get(k))
+            for k in ("scope_line_ids", "scope_word_ids", "scope_ids")
+        )
+        if has_scope:
+            return False
+        role = str(arguments.get("line_role") or "").strip().lower()
+        vocal_id = str(arguments.get("vocal_result_id") or "").strip().lower()
+        return role == "background" or vocal_id.endswith("-backing")
 
     def openai_tools(self, *, allowed_names: frozenset[str] | None = None) -> list[dict[str, Any]]:
         defs: list[dict[str, Any]] = []
@@ -135,12 +158,18 @@ class ToolRouter:
                 continue
             if allowed_names is not None and name not in allowed_names:
                 continue
+            desc = str(tool.get("description", ""))
+            if self.auto_wait_jobs and name in ASYNC_JOB_START_TOOLS:
+                desc = (
+                    f"{desc} [Router: automatically waits for job completion and returns final status; "
+                    "no need to poll get_job_status.]"
+                ).strip()
             defs.append(
                 {
                     "type": "function",
                     "function": {
                         "name": name,
-                        "description": tool.get("description", ""),
+                        "description": desc,
                         "parameters": tool.get("inputSchema", {"type": "object", "properties": {}}),
                     },
                 }
@@ -187,22 +216,21 @@ class ToolRouter:
                     ensure_ascii=False,
                 ),
             )
-        if name in ALIGNMENT_RUN_TOOLS and str(arguments.get("line_role") or "").strip().lower() == "background":
-            has_scope = any(
-                bool(arguments.get(k))
-                for k in ("scope_line_ids", "scope_word_ids", "scope_ids")
-            )
-            if not has_scope:
+        if name == "apply_alignment_result":
+            job_id = str(arguments.get("job_id") or "").strip()
+            if job_id and job_id in self._unscoped_background_job_ids:
                 return RoutedToolOutput(
                     tool_name=name,
                     is_error=True,
                     text=json.dumps(
                         {
                             "error": (
-                                "Whole-song background alignment (line_role='background' without scope) is blocked. "
-                                "Set coarse line envelopes first, then run local alignment per line/segment with "
-                                "scope_line_ids / scope_word_ids / scope_ids."
-                            )
+                                "Applying an unscoped whole-song background alignment job is blocked. "
+                                "Use this job only with inspect_alignment_phonetics(start_ms, end_ms) for "
+                                "wide-window free-decoding localization, then set a coarse line envelope and "
+                                "run scoped local alignment (scope_line_ids) before applying."
+                            ),
+                            "job_id": job_id,
                         },
                         ensure_ascii=False,
                     ),
@@ -252,11 +280,77 @@ class ToolRouter:
                     is_error=True,
                     text=json.dumps({"error": str(exc)}, ensure_ascii=False),
                 )
+        forward_args = dict(arguments)
+        wait_override = forward_args.pop("wait", None) if name in ASYNC_JOB_START_TOOLS else None
+        is_unscoped_bg = name == "start_alignment" and self._is_unscoped_background_alignment(forward_args)
         try:
-            res = self.studio.call_tool(name, arguments)
+            res = self.studio.call_tool(name, forward_args)
+            if res.is_error:
+                return RoutedToolOutput(
+                    tool_name=name,
+                    is_error=True,
+                    text=res.combined_text,
+                    images=res.images,
+                )
+            payload = res.parsed_json if isinstance(res.parsed_json, dict) else None
+            job_id = str(payload.get("job_id") or payload.get("id") or "").strip() if payload else ""
+            if is_unscoped_bg and job_id:
+                self._unscoped_background_job_ids.add(job_id)
+
+            should_wait = (
+                self.auto_wait_jobs
+                and wait_override is not False
+                and name in ASYNC_JOB_START_TOOLS
+                and bool(job_id)
+                and hasattr(self.studio, "poll_job")
+                and str((payload or {}).get("status") or "").lower() not in _TERMINAL_JOB_STATUSES
+            )
+            if should_wait and payload is not None:
+                enriched = dict(payload)
+                try:
+                    final_job = self.studio.poll_job(
+                        job_id,
+                        interval_s=self.job_poll_interval_s,
+                        timeout_s=self.job_poll_timeout_s,
+                    )
+                    enriched["status"] = final_job.get("status", enriched.get("status"))
+                    enriched["polled_by_router"] = True
+                    enriched["job_result"] = final_job
+                except Exception as poll_exc:
+                    enriched["polled_by_router"] = False
+                    enriched["wait_error"] = str(poll_exc)
+                if is_unscoped_bg:
+                    enriched["read_only_background_scan"] = True
+                    enriched["note"] = (
+                        "Unscoped background alignment job is read-only (apply_alignment_result blocked). "
+                        "Use inspect_alignment_phonetics(job_id, start_ms, end_ms, detail='full') to scan "
+                        "candidate windows for free-decoded phonemes/peaks."
+                    )
+                return RoutedToolOutput(
+                    tool_name=name,
+                    is_error=False,
+                    text=json.dumps(enriched, ensure_ascii=False),
+                    images=res.images,
+                )
+
+            if is_unscoped_bg and payload is not None:
+                enriched = dict(payload)
+                enriched["read_only_background_scan"] = True
+                enriched["note"] = (
+                    "Unscoped background alignment job is read-only (apply_alignment_result blocked). "
+                    "Use inspect_alignment_phonetics(job_id, start_ms, end_ms, detail='full') to scan "
+                    "candidate windows for free-decoded phonemes/peaks."
+                )
+                return RoutedToolOutput(
+                    tool_name=name,
+                    is_error=False,
+                    text=json.dumps(enriched, ensure_ascii=False),
+                    images=res.images,
+                )
+
             return RoutedToolOutput(
                 tool_name=name,
-                is_error=res.is_error,
+                is_error=False,
                 text=res.combined_text,
                 images=res.images,
             )

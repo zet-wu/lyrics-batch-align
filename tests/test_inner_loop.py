@@ -366,29 +366,95 @@ def test_llm_client_retries_transient_503():
     assert resp.content == "recovered"
 
 
-def test_tool_router_blocks_whole_song_background_alignment_but_allows_scoped():
-    router = ToolRouter(_FakeStudio(), search=None, allow_audio_excerpt=False)
-    blocked = router.execute(
-        "start_alignment",
-        {"project_id": "p1", "line_role": "background"},
-        allowed_names=None,
-    )
-    assert blocked.is_error is True
-    assert "Whole-song background alignment" in blocked.text
+def test_tool_router_auto_waits_jobs_and_blocks_apply_on_unscoped_background():
+    class _JobStudio(_FakeStudio):
+        def __init__(self) -> None:
+            self.seq = 0
+            self.polled: list[str] = []
+            self.seen_calls: list[tuple[str, dict]] = []
 
-    blocked_preview = router.execute(
-        "preview_alignment",
-        {"project_id": "p1", "line_role": "background", "scope_line_ids": []},
-        allowed_names=None,
-    )
-    assert blocked_preview.is_error is True
+        def list_tools(self):
+            return super().list_tools() + [
+                {"name": "start_alignment", "description": "align", "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "apply_alignment_result", "description": "apply", "inputSchema": {"type": "object", "properties": {}}},
+            ]
 
-    allowed_scoped = router.execute(
+        def call_tool(self, name, arguments):
+            self.seen_calls.append((name, dict(arguments)))
+            if name == "start_alignment":
+                self.seq += 1
+                jid = f"job-{self.seq}"
+                payload = {"job_id": jid, "status": "queued"}
+                return MCPToolResult(
+                    tool_name=name,
+                    is_error=False,
+                    text_parts=[json.dumps(payload)],
+                    parsed_json=payload,
+                )
+            return super().call_tool(name, arguments)
+
+        def poll_job(self, job_id: str, *, interval_s: float = 1.0, timeout_s: float = 600.0):
+            self.polled.append(job_id)
+            return {"job_id": job_id, "status": "succeeded", "summary": {"lines": 1}}
+
+    studio = _JobStudio()
+    router = ToolRouter(studio, search=None, allow_audio_excerpt=False, auto_wait_jobs=True, job_poll_interval_s=0.0)
+
+    # Tool description advertises automatic wait.
+    tool_defs = {t["function"]["name"]: t["function"]["description"] for t in router.openai_tools()}
+    assert "no need to poll get_job_status" in tool_defs["start_alignment"]
+
+    # 1. Unscoped background alignment is allowed as a read-only scan and auto-waited.
+    scan = router.execute(
         "start_alignment",
-        {"project_id": "p1", "line_role": "background", "scope_line_ids": ["bg1"]},
+        {"project_id": "p1", "line_role": "background", "vocal_result_id": "v1-backing"},
         allowed_names=None,
     )
-    assert allowed_scoped.is_error is False
+    assert scan.is_error is False
+    scan_data = json.loads(scan.text)
+    assert scan_data["job_id"] == "job-1"
+    assert scan_data["status"] == "succeeded"
+    assert scan_data["polled_by_router"] is True
+    assert scan_data["read_only_background_scan"] is True
+    assert studio.polled == ["job-1"]
+
+    # Applying that unscoped background job must be blocked.
+    blocked_apply = router.execute(
+        "apply_alignment_result",
+        {"project_id": "p1", "job_id": "job-1"},
+        allowed_names=None,
+    )
+    assert blocked_apply.is_error is True
+    assert "Applying an unscoped whole-song background alignment job is blocked" in blocked_apply.text
+
+    # 2. Scoped local background alignment auto-waits and is allowed to apply.
+    local = router.execute(
+        "start_alignment",
+        {"project_id": "p1", "vocal_result_id": "v1-backing", "scope_line_ids": ["bg1"]},
+        allowed_names=None,
+    )
+    assert local.is_error is False
+    local_data = json.loads(local.text)
+    assert local_data["job_id"] == "job-2"
+    assert local_data["polled_by_router"] is True
+    assert "read_only_background_scan" not in local_data
+
+    ok_apply = router.execute(
+        "apply_alignment_result",
+        {"project_id": "p1", "job_id": "job-2"},
+        allowed_names=None,
+    )
+    assert ok_apply.is_error is False
+
+    # 3. Explicit wait=False bypasses router polling and strips `wait` before forwarding to Studio.
+    no_wait = router.execute(
+        "start_alignment",
+        {"project_id": "p1", "line_role": "main", "wait": False},
+        allowed_names=None,
+    )
+    assert no_wait.is_error is False
+    assert studio.polled == ["job-1", "job-2"]
+    assert "wait" not in studio.seen_calls[-1][1]
 
 
 
