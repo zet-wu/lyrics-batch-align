@@ -59,6 +59,7 @@ STANDARD_TOOLS: frozenset[str] = STAGE1_READING_TOOLS | STAGE2_REFINE_TOOLS | fr
 
 AUDIO_ONLY_TOOLS: frozenset[str] = frozenset({"get_audio_excerpt"})
 LINE_SCOPED_WRITE_TOOLS: frozenset[str] = frozenset({"edit_timing", "edit_lyrics"})
+ALIGNMENT_RUN_TOOLS: frozenset[str] = frozenset({"preview_alignment", "start_alignment"})
 
 
 def resolve_allowed_tools(tool_policy: str, *, stage: str = "refine") -> frozenset[str] | None:
@@ -186,6 +187,26 @@ class ToolRouter:
                     ensure_ascii=False,
                 ),
             )
+        if name in ALIGNMENT_RUN_TOOLS and str(arguments.get("line_role") or "").strip().lower() == "background":
+            has_scope = any(
+                bool(arguments.get(k))
+                for k in ("scope_line_ids", "scope_word_ids", "scope_ids")
+            )
+            if not has_scope:
+                return RoutedToolOutput(
+                    tool_name=name,
+                    is_error=True,
+                    text=json.dumps(
+                        {
+                            "error": (
+                                "Whole-song background alignment (line_role='background' without scope) is blocked. "
+                                "Set coarse line envelopes first, then run local alignment per line/segment with "
+                                "scope_line_ids / scope_word_ids / scope_ids."
+                            )
+                        },
+                        ensure_ascii=False,
+                    ),
+                )
         if allowed_line_ids is not None and name in LINE_SCOPED_WRITE_TOOLS:
             targets = _extract_target_line_ids(arguments)
             disallowed = sorted(t for t in targets if t not in allowed_line_ids)

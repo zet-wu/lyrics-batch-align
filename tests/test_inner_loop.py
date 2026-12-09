@@ -285,3 +285,110 @@ def test_inner_loop_roundtrips_reasoning_content_and_defaults_to_tool_content(tm
     assert isinstance(tool_msgs[0]["content"], list)
     assert any(b.get("type") == "image_url" for b in tool_msgs[0]["content"])
 
+
+def test_inner_loop_checkpoint_compaction_resets_history_and_clears_reasoning(tmp_path: Path):
+    router = ToolRouter(_FakeStudio(), search=None, allow_audio_excerpt=False)
+    llm = _FakeLLM(
+        [
+            # Step 1 triggers prompt_tokens >= threshold (1000)
+            LLMResponse(
+                content="",
+                reasoning_content="超长旧思考链内容，压缩后不应再出现。",
+                tool_calls=[ToolCall(id="c1", name="get_timeline_visual", arguments={"line_id": "L1"}, raw_arguments='{"line_id":"L1"}')],
+                usage=LLMUsage(prompt_tokens=1200, completion_tokens=50, reasoning_tokens=40),
+            ),
+            # Compaction memo turn (called without tools)
+            LLMResponse(
+                content="交接单：已完成 L1 核对，下一步处理 L2。",
+                reasoning_content="",
+                tool_calls=[],
+                usage=LLMUsage(prompt_tokens=1300, completion_tokens=30),
+            ),
+            # Step 2 continues on compacted history
+            LLMResponse(
+                content="全部精调完成。",
+                reasoning_content="基于交接单收尾。",
+                tool_calls=[],
+                usage=LLMUsage(prompt_tokens=300, completion_tokens=15),
+            ),
+        ]
+    )
+    loop = InnerAgentLoop(
+        llm,
+        router,
+        max_images_in_context=10,
+        compact_threshold_tokens=1000,
+        context_refresh_fn=lambda: "### 实时快照\n- revision: `rev_live`",
+        trace_path=tmp_path / "trace_compact.jsonl",
+    )
+    res = loop.run(
+        system_prompt="sys",
+        user_prompt="initial brief",
+        allowed_tools=STAGE2_STRICT_TOOLS,
+        max_steps=5,
+        reasoning_effort="high",
+    )
+    assert res.final_text == "全部精调完成。"
+    assert res.stats.compactions == 1
+    # Step 2 (index 2 in seen_messages) must start cleanly with only [system, user]
+    post_compact_msgs = llm.seen_messages[2]
+    assert [m["role"] for m in post_compact_msgs] == ["system", "user"]
+    assert "交接单：已完成 L1 核对，下一步处理 L2。" in post_compact_msgs[1]["content"]
+    assert "rev_live" in post_compact_msgs[1]["content"]
+    assert "超长旧思考链内容" not in json.dumps(post_compact_msgs, ensure_ascii=False)
+
+
+def test_llm_client_retries_transient_503():
+    import httpx
+    from lazulite_agent.llm_client import OpenAICompatLLMClient
+
+    attempts = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            return httpx.Response(503, text="Service Unavailable")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "recovered"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    client = OpenAICompatLLMClient(
+        max_retries=3,
+        retry_backoff_s=0.0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    resp = client.chat([{"role": "user", "content": "ping"}])
+    assert attempts["n"] == 3
+    assert resp.content == "recovered"
+
+
+def test_tool_router_blocks_whole_song_background_alignment_but_allows_scoped():
+    router = ToolRouter(_FakeStudio(), search=None, allow_audio_excerpt=False)
+    blocked = router.execute(
+        "start_alignment",
+        {"project_id": "p1", "line_role": "background"},
+        allowed_names=None,
+    )
+    assert blocked.is_error is True
+    assert "Whole-song background alignment" in blocked.text
+
+    blocked_preview = router.execute(
+        "preview_alignment",
+        {"project_id": "p1", "line_role": "background", "scope_line_ids": []},
+        allowed_names=None,
+    )
+    assert blocked_preview.is_error is True
+
+    allowed_scoped = router.execute(
+        "start_alignment",
+        {"project_id": "p1", "line_role": "background", "scope_line_ids": ["bg1"]},
+        allowed_names=None,
+    )
+    assert allowed_scoped.is_error is False
+
+
+

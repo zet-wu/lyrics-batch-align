@@ -60,6 +60,8 @@ class OpenAICompatLLMClient:
         top_k: int = 20,
         min_p: float = 0.0,
         max_tokens: int = 65536,
+        max_retries: int = 4,
+        retry_backoff_s: float = 5.0,
         http_client: httpx.Client | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -71,6 +73,8 @@ class OpenAICompatLLMClient:
         self.top_k = top_k
         self.min_p = min_p
         self.max_tokens = max_tokens
+        self.max_retries = max(0, max_retries)
+        self.retry_backoff_s = max(0.0, retry_backoff_s)
         self._owns_client = http_client is None
         self._http = http_client or httpx.Client(timeout=timeout_s, trust_env=False)
 
@@ -110,16 +114,39 @@ class OpenAICompatLLMClient:
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
 
-        t0 = time.monotonic()
-        resp = self._http.post(
-            f"{self.base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        )
-        latency = time.monotonic() - t0
+        retryable_statuses = {429, 500, 502, 503, 504}
+        resp: httpx.Response | None = None
+        latency = 0.0
+        for attempt in range(self.max_retries + 1):
+            t0 = time.monotonic()
+            try:
+                resp = self._http.post(
+                    f"{self.base_url}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=body,
+                )
+                latency = time.monotonic() - t0
+            except httpx.TransportError as exc:
+                if attempt >= self.max_retries:
+                    raise RuntimeError(f"LLM transport error after {attempt + 1} attempts: {exc}") from exc
+                delay = min(60.0, self.retry_backoff_s * (2**attempt))
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            if resp.status_code in retryable_statuses and attempt < self.max_retries:
+                retry_after = resp.headers.get("Retry-After")
+                try:
+                    delay = float(retry_after) if retry_after else min(60.0, self.retry_backoff_s * (2**attempt))
+                except ValueError:
+                    delay = min(60.0, self.retry_backoff_s * (2**attempt))
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            break
+        assert resp is not None
         if resp.status_code >= 400:
             raise RuntimeError(f"LLM HTTP {resp.status_code}: {resp.text[:500]}")
         data = resp.json()

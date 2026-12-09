@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +22,7 @@ class InnerLoopStats:
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     cached_tokens: int = 0
+    compactions: int = 0
     elapsed_s: float = 0.0
     stopped_reason: str = "completed"
 
@@ -45,6 +47,8 @@ class InnerAgentLoop:
         image_injection_mode: str = "tool_content",
         max_images_in_context: int = 10,  # 0 disables old-image folding
         duplicate_repeat_limit: int = 2,
+        compact_threshold_tokens: int = 0,  # 0 disables checkpoint compaction
+        context_refresh_fn: Callable[[], str] | None = None,
         trace_path: Path | None = None,
         markdown_trace_path: Path | None = None,
         tool_result_archive_chars: int = 8000,
@@ -54,6 +58,8 @@ class InnerAgentLoop:
         self.image_injection_mode = image_injection_mode
         self.max_images_in_context = max(0, max_images_in_context)
         self.duplicate_repeat_limit = max(1, duplicate_repeat_limit)
+        self.compact_threshold_tokens = max(0, compact_threshold_tokens)
+        self.context_refresh_fn = context_refresh_fn
         self.trace_path = trace_path
         self.markdown_trace_path = markdown_trace_path or (
             trace_path.with_suffix(".md") if trace_path is not None else None
@@ -103,6 +109,86 @@ class InnerAgentLoop:
                 "text": "[Earlier visual image folded to preserve context budget; refer to saved JSON and notes.]",
             }
         return overflow
+
+    def _compact_conversation(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        system_prompt: str,
+        original_user_prompt: str,
+        step: int,
+        before_prompt_tokens: int,
+        stats: InnerLoopStats,
+    ) -> list[dict[str, Any]]:
+        """Ask the model for a structured handoff memo and reset message history to clear reasoning/tool bloat."""
+        compact_prompt = (
+            "当前对话上下文已达到压缩阈值。请停止调用工具，用简洁、结构化的方式输出一份**工作交接单**（控制在 800 字以内），"
+            "以便清理历史思考链与旧工具快照后无缝继续：\n"
+            "1. **全曲已确立的统一决策**：已查证的官方歌词/读音修正、背景行判定规则与背景轨核查结果；\n"
+            "2. **已完成精调的行范围与关键改动**；\n"
+            "3. **当前正在处理与剩余待处理的重点行**（注明具体问题与下一步动作）。"
+        )
+        compact_messages = list(messages)
+        compact_messages.append({"role": "user", "content": compact_prompt})
+        resp = self.llm.chat(
+            compact_messages,
+            tools=None,
+            reasoning_effort="low",
+            max_tokens=4096,
+        )
+        stats.prompt_tokens += resp.usage.prompt_tokens
+        stats.completion_tokens += resp.usage.completion_tokens
+        stats.reasoning_tokens += resp.usage.reasoning_tokens
+        stats.cached_tokens += resp.usage.cached_tokens
+        stats.compactions += 1
+
+        handoff_memo = resp.content.strip() or "(模型未返回交接摘要)"
+        live_snapshot = ""
+        if self.context_refresh_fn is not None:
+            try:
+                live_snapshot = self.context_refresh_fn().strip()
+            except Exception as exc:
+                live_snapshot = f"（刷新实时状态失败：{exc}）"
+
+        self._log_event(
+            {
+                "type": "compaction",
+                "step": step,
+                "compaction_index": stats.compactions,
+                "before_prompt_tokens": before_prompt_tokens,
+                "usage": resp.usage.__dict__,
+                "handoff_memo": handoff_memo,
+            }
+        )
+        self._append_md(
+            f"## Context Compaction #{stats.compactions} (after Step {step}, prompt_tokens={before_prompt_tokens})\n\n"
+            f"{handoff_memo}\n\n"
+        )
+
+        preserved_brief = original_user_prompt
+        if len(preserved_brief) > 12000:
+            preserved_brief = preserved_brief[:12000] + "\n... [原始简报过长已截断，请以实时状态和交接单为准]"
+
+        rebuilt_parts = [
+            preserved_brief,
+            "",
+            f"## 上下文压缩交接单（Checkpoint #{stats.compactions}）",
+            "",
+            handoff_memo,
+        ]
+        if live_snapshot:
+            rebuilt_parts.extend(["", live_snapshot])
+        rebuilt_parts.extend(
+            [
+                "",
+                "历史思考链与过期工具快照已清理。请直接基于以上交接单与最新项目状态继续推进剩余精调，不要重复已完成行的核查；"
+                "但交接单中尚未经窄窗声谱/解码复核的背景行时间应视为待验证，不得盲目沿用。",
+            ]
+        )
+        return [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": "\n".join(rebuilt_parts)},
+        ]
 
     def _build_initial_user_content(
         self,
@@ -413,6 +499,22 @@ class InnerAgentLoop:
 
             if pending_user_images:
                 messages.append({"role": "user", "content": pending_user_images})
+
+            if (
+                self.compact_threshold_tokens > 0
+                and resp.usage.prompt_tokens >= self.compact_threshold_tokens
+                and step < max_steps
+            ):
+                messages = self._compact_conversation(
+                    messages=messages,
+                    system_prompt=system_prompt,
+                    original_user_prompt=user_prompt,
+                    step=step,
+                    before_prompt_tokens=resp.usage.prompt_tokens,
+                    stats=stats,
+                )
+                last_signature = None
+                repeat_count = 0
 
         stats.elapsed_s = time.monotonic() - t0
         stats.stopped_reason = "max_steps_reached"

@@ -92,6 +92,7 @@ def _apply_cli_overrides(cfg: AgentConfig, args: argparse.Namespace) -> AgentCon
         risk_cluster_size=args.risk_cluster_size,
         chunk_size=args.chunk_size,
         max_images_in_context=args.max_images,
+        compact_threshold_tokens=args.compact_threshold,
         max_steps_refine=args.max_steps,
     )
     if args.session_mode == "continuous":
@@ -191,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--risk-cluster-size", type=int, default=None)
     p_run.add_argument("--chunk-size", type=int, default=None)
     p_run.add_argument("--max-images", type=int, default=None, help="Max images kept in context (0 disables folding)")
+    p_run.add_argument("--compact-threshold", type=int, default=None, help="Prompt token threshold to trigger checkpoint compaction (0 disables)")
     p_run.add_argument("--max-steps", type=int, default=None)
     p_run.add_argument("--max-tokens", type=int, default=None, help="Max output+reasoning tokens per LLM turn (default 65536)")
     p_run.add_argument("--allow-audio", action="store_true", help="Allow get_audio_excerpt tool (disabled by default)")

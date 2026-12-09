@@ -47,6 +47,7 @@ class ExecutionPolicy:
     max_steps_reading: int = 30
     max_steps_refine: int = 28
     max_images_in_context: int = 10  # 0 disables old-image folding
+    compact_threshold_tokens: int = 0  # 0 disables checkpoint compaction
     duplicate_repeat_limit: int = 2
     reasoning_effort_reading: str = "low"
     reasoning_effort_refine: str = "high"
@@ -68,6 +69,7 @@ class ExecutionPolicy:
             max_steps_reading=30,
             max_steps_refine=28,
             max_images_in_context=10,
+            compact_threshold_tokens=75000,
             duplicate_repeat_limit=2,
             reasoning_effort_reading="low",
             reasoning_effort_refine="high",
@@ -90,6 +92,7 @@ class ExecutionPolicy:
             max_steps_reading=35,
             max_steps_refine=50,
             max_images_in_context=16,
+            compact_threshold_tokens=95000,
             duplicate_repeat_limit=3,
             reasoning_effort_reading="low",
             reasoning_effort_refine="high",
@@ -111,7 +114,8 @@ class ExecutionPolicy:
             chunk_overlap=0,
             max_steps_reading=60,
             max_steps_refine=160,
-            max_images_in_context=32,
+            max_images_in_context=10,
+            compact_threshold_tokens=272000,
             duplicate_repeat_limit=4,
             reasoning_effort_reading="high",
             reasoning_effort_refine="high",
@@ -218,6 +222,11 @@ class AgentConfig:
             max_images_in_context=(
                 int(os.getenv("LAZULITE_MAX_IMAGES_IN_CONTEXT"))
                 if os.getenv("LAZULITE_MAX_IMAGES_IN_CONTEXT")
+                else None
+            ),
+            compact_threshold_tokens=(
+                int(os.getenv("LAZULITE_COMPACT_THRESHOLD_TOKENS"))
+                if os.getenv("LAZULITE_COMPACT_THRESHOLD_TOKENS")
                 else None
             ),
             duplicate_repeat_limit=(
