@@ -53,6 +53,21 @@ class PipelineSummary:
 
 
 _PAREN_SEGMENT_RE = re.compile(r"[（(][^()（）]+[）)]")
+_KANA_ONLY_RE = re.compile(r"^[\u3040-\u309f\u30a0-\u30ffー]+$")
+_SMALL_YOON_KANA = frozenset("ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ")
+
+
+def _count_kana_mora(text: str) -> int:
+    """Count Japanese mora in a pure-kana reading string (combining small yoon kana, keeping sokuon separate)."""
+    s = text.strip()
+    if not s or not _KANA_ONLY_RE.match(s):
+        return 0
+    mora = 0
+    for ch in s:
+        if ch in _SMALL_YOON_KANA and mora > 0:
+            continue
+        mora += 1
+    return mora
 
 
 def _find_parenthesized_lines(lines: list[dict[str, Any]]) -> list[tuple[int, str, str]]:
@@ -115,12 +130,46 @@ def validate_lyrics_structure(lines: list[dict[str, Any]]) -> dict[str, Any]:
     total_leaves = 0
     bg_count = 0
     bg_skip_count = 0
-    for line in lines:
+    compound_ruby_units = 0
+    compound_ruby_lines: list[int] = []
+    inline_envelope_errors = 0
+
+    for line_idx, line in enumerate(lines, start=1):
         is_bg = bool(line.get("background_of") or line.get("is_background"))
         if is_bg:
             bg_count += 1
             if line.get("skip_alignment"):
                 bg_skip_count += 1
+
+        line_b, line_e = line.get("begin_ms"), line.get("end_ms")
+        line_has_compound_ruby = False
+        for word in line.get("words") or []:
+            wb, we = word.get("begin_ms"), word.get("end_ms")
+            if (
+                line_b is not None
+                and line_e is not None
+                and wb is not None
+                and we is not None
+                and (wb < line_b or we > line_e)
+            ):
+                inline_envelope_errors += 1
+            for ruby in word.get("ruby_units") or word.get("ruby") or []:
+                rb, re_ = ruby.get("begin_ms"), ruby.get("end_ms")
+                if (
+                    wb is not None
+                    and we is not None
+                    and rb is not None
+                    and re_ is not None
+                    and (rb < wb or re_ > we)
+                ):
+                    inline_envelope_errors += 1
+                reading = str(ruby.get("reading") or ruby.get("text") or "").strip()
+                if _count_kana_mora(reading) >= 2:
+                    compound_ruby_units += 1
+                    line_has_compound_ruby = True
+        if line_has_compound_ruby:
+            compound_ruby_lines.append(line_idx)
+
         leaves = extract_reading_leaves(line)
         prev_end: int | None = None
         for leaf in leaves:
@@ -145,9 +194,19 @@ def validate_lyrics_structure(lines: list[dict[str, Any]]) -> dict[str, Any]:
         "non_positive_duration": non_positive,
         "inline_overlaps": overlaps,
         "short_gaps_lt_100ms": short_gaps,
+        "inline_envelope_errors": inline_envelope_errors,
+        "compound_ruby_unit_count": compound_ruby_units,
+        "compound_ruby_lines": compound_ruby_lines,
         "background_line_count": bg_count,
         "background_skip_alignment_count": bg_skip_count,
-        "clean": (missing == 0 and non_positive == 0 and overlaps == 0 and short_gaps == 0),
+        "clean": (
+            missing == 0
+            and non_positive == 0
+            and overlaps == 0
+            and short_gaps == 0
+            and inline_envelope_errors == 0
+            and compound_ruby_units == 0
+        ),
     }
 
 
@@ -263,7 +322,8 @@ def render_review_report(
         f"- 实际改动：`{diff['changed_line_count']}` 行 / `{diff['changed_unit_count']}` 个读音单元",
         f"- 导出结构校验：`{'PASS' if validation.get('clean') else 'FAIL'}`"
         f"（缺失 `{validation.get('missing_timing')}`，非正时长 `{validation.get('non_positive_duration')}`，"
-        f"行内重叠 `{validation.get('inline_overlaps')}`，`<100ms` 间隙 `{validation.get('short_gaps_lt_100ms')}`）",
+        f"行内重叠 `{validation.get('inline_overlaps')}`，`<100ms` 间隙 `{validation.get('short_gaps_lt_100ms')}`，"
+        f"行内包络越界 `{validation.get('inline_envelope_errors', 0)}`，多拍整块注音 `{validation.get('compound_ruby_unit_count', 0)}`）",
         "",
         "## 二、各阶段推理归档索引",
         "",

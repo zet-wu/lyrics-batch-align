@@ -78,6 +78,49 @@ def test_validate_lyrics_structure_detects_gaps_overlaps_and_clean():
     assert rep2["non_positive_duration"] == 1
     assert rep2["inline_overlaps"] == 1
 
+    # Compound ruby mora (e.g. げん / ひかり) fails clean, while single-mora yoon (きゃ) and independent bg lines pass.
+    ruby_and_bg = [
+        {
+            "line_id": "M1",
+            "begin_ms": 2000,
+            "end_ms": 2500,
+            "words": [
+                {
+                    "word_id": "mw1",
+                    "text": "客",
+                    "begin_ms": 2000,
+                    "end_ms": 2500,
+                    "ruby_units": [
+                        {"ruby_id": "r1", "reading": "きゃ", "begin_ms": 2000, "end_ms": 2250},
+                        {"ruby_id": "r2", "reading": "く", "begin_ms": 2250, "end_ms": 2500},
+                    ],
+                }
+            ],
+        },
+        {
+            "line_id": "BG1",
+            "background_of": "M1",
+            "begin_ms": 1000,
+            "end_ms": 1800,
+            "words": [
+                {
+                    "word_id": "bw1",
+                    "text": "光",
+                    "begin_ms": 1000,
+                    "end_ms": 1800,
+                    "ruby_units": [
+                        {"ruby_id": "br1", "reading": "ひかり", "begin_ms": 1000, "end_ms": 1800},
+                    ],
+                }
+            ],
+        },
+    ]
+    rep3 = validate_lyrics_structure(ruby_and_bg)
+    assert rep3["inline_envelope_errors"] == 0  # BG outside parent M1 is valid; lines keep own word envelopes
+    assert rep3["compound_ruby_unit_count"] == 1
+    assert rep3["compound_ruby_lines"] == [2]
+    assert rep3["clean"] is False
+
 
 def test_build_timeline_diff_and_render_review_report():
     initial = [
