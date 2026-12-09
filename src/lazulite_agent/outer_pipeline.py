@@ -83,6 +83,34 @@ def _find_parenthesized_lines(lines: list[dict[str, Any]]) -> list[tuple[int, st
     return found
 
 
+def _render_phonetics_summary_table(phonetics_summary: dict[str, Any] | None) -> str:
+    """Render full-song phonetics summary compactly so late lines are never truncated out."""
+    if not isinstance(phonetics_summary, dict):
+        return ""
+    lines = phonetics_summary.get("lines")
+    if not isinstance(lines, list) or not lines:
+        return "```json\n" + json.dumps(phonetics_summary, ensure_ascii=False)[:16000] + "\n```"
+    rows = [
+        "| 行 | 原文 | expected_romaji | decoded_romaji | low_chars |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for idx, item in enumerate(lines, start=1):
+        if not isinstance(item, dict):
+            continue
+        lno = item.get("line_number", idx)
+        surf = str(item.get("surface_text") or item.get("text") or "").replace("|", "\\|")
+        exp = str(item.get("expected_romaji") or "").replace("|", "\\|")
+        dec = str(item.get("decoded_romaji") or "").replace("|", "\\|")
+        lows = item.get("low_chars") or []
+        low_str = ",".join(
+            str(lc.get("char") or lc.get("token") or "")
+            for lc in lows
+            if isinstance(lc, dict)
+        )
+        rows.append(f"| L{lno} | {surf} | {exp} | {dec} | {low_str or '-'} |")
+    return "\n".join(rows)
+
+
 def _match_model_id(models: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
     q = query.lower()
     for item in models:
@@ -852,12 +880,14 @@ class OuterPipeline:
             "- 拆分或修改任意行文本后，务必对受影响的主唱行与新建背景行补齐分词（`segment_lyrics(target='words')`）、"
             "日语注音（`analyze_japanese_reading` + `apply_readings`）和注音分词（`segment_lyrics(target='ruby')`），"
             "保证主唱与背景行都具备完整读音结构。\n\n"
-            "### 第二步：读音与义训审计\n"
-            "结合 `inspect_alignment_phonetics` 的声学读音摘要与联网非计时歌词资料，核对整曲日语读音、义训与多音字：\n"
-            "1. 仅对出现连续 >=2 个低置信字符或汉字/多音词 pmax 极低的行调用 `detail='full'` + `candidates` 评分；\n"
+            "### 第二步：全曲读音与义训完整核对\n"
+            "结合下方的全曲声学读音摘要（`inspect_alignment_phonetics(detail='summary')`）与联网非计时歌词资料，"
+            "逐行完整核对整曲每一行的日语读音、义训与多音字（**不要只看 `low_chars` 告警**）：\n"
+            "1. 逐行比对 `expected_romaji` 与自由解码 `decoded_romaji`：凡出现音拍数增减（如「私」默认注为 `わたくし` "
+            "而自由解码为 `わたし`）、多音汉字、义训或明显读音分歧的行，均调用 `detail='full'` + `candidates` 核实；\n"
             "2. 构造 `candidates` 时助词必须显式写发音（わ/え/お），英文义训用片假名音拍写入合并正文；\n"
-            "3. 仅当替代读音同时满足 `Δtotal_logp >= +8` 且符合词义/演唱依据时，才用 `apply_readings` / `edit_lyrics` 修改读音；"
-            "单字辅音/元音软化且无合法替代读音的属唱腔噪声，直接忽略；\n"
+            "3. 确认替代读音符合声学与词义/演唱依据后，用 `apply_readings` / `edit_lyrics` 在全曲主唱与背景行中统一修改，"
+            "并在改音后补齐 `segment_lyrics(target='ruby')`；单字辅音/元音软化且无合法替代读音的属唱腔噪声，直接忽略；\n"
             "4. 确认无误后简明汇报结构处理与读音改动并立即结束，严禁修改时间轴"
             "（若拆分了背景行或改了读音，外层脚本会自动重跑主唱初轴对齐，背景行留待 Stage 2 在背景轨局部对齐）。"
         )
@@ -869,12 +899,13 @@ class OuterPipeline:
                 f"\n\n### 检测到含括号候选行（共 {len(paren_lines)} 行，请结合上下文或联网资料判断是背景叠唱、义训读音还是正文）\n"
                 f"{rows}\n"
             )
+        phonetics_md = _render_phonetics_summary_table(stage0.phonetics_summary)
         user_prompt = (
             f"项目 ID: `{stage0.project_id}`，曲目: `{song_title or stage0.project_id}`，"
             f"初轴任务 ID: `{stage0.primary_job_id}`，当前修订: `{stage0.revision}`。"
             f"{paren_section}\n"
-            "以下是声学读音摘要（截断至前 12,000 字符）：\n```json\n"
-            f"{json.dumps(stage0.phonetics_summary or {}, ensure_ascii=False)[:12000]}\n```"
+            "以下是全曲声学读音对照摘要（请逐行完整核对 `expected_romaji` 与 `decoded_romaji`）：\n\n"
+            f"{phonetics_md}"
         )
         return loop.run(
             system_prompt=system_prompt,
@@ -1110,10 +1141,8 @@ class OuterPipeline:
                 prompt_parts.extend(
                     [
                         "",
-                        "#### 声学读音摘要（前 8,000 字符）",
-                        "```json",
-                        json.dumps(stage0.phonetics_summary, ensure_ascii=False)[:8000],
-                        "```",
+                        "#### 全曲声学读音对照摘要（请逐行完整核对 `expected_romaji` 与 `decoded_romaji`）",
+                        _render_phonetics_summary_table(stage0.phonetics_summary),
                     ]
                 )
             if stage0.compare_snapshots:

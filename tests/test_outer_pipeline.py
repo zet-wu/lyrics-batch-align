@@ -571,3 +571,32 @@ def test_stage0_retries_backing_with_stft_mid_false_on_no_vocal_evidence(tmp_pat
     assert sep_calls[1]["auto_analyze_pitch"] is False
 
 
+def test_render_phonetics_summary_table_preserves_late_song_lines_without_truncation():
+    from lazulite_agent.outer_pipeline import _render_phonetics_summary_table
+
+    summary = {
+        "lines": [
+            {
+                "line_number": i,
+                "surface_text": f"行{i} 普通の歌詞テキスト",
+                "expected_romaji": "fu tsu u no ka shi te ki su to",
+                "decoded_romaji": "fu tsu u no ka shi te ki su to",
+                "low_chars": [],
+            }
+            for i in range(1, 67)
+        ]
+        + [
+            {
+                "line_number": 67,
+                "surface_text": "奇跡は私の元へ",
+                "expected_romaji": "ki se ki wa wa ta ku shi no mo to e",
+                "decoded_romaji": "ki se ki wa wa ta shi no mo to e",
+                "low_chars": [],
+            }
+        ]
+    }
+    table = _render_phonetics_summary_table(summary)
+    assert "| L67 | 奇跡は私の元へ | ki se ki wa wa ta ku shi no mo to e | ki se ki wa wa ta shi no mo to e | - |" in table
+
+
+

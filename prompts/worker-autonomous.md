@@ -35,7 +35,7 @@
 - **结合联网非计时歌词 + 初轴声学证据，一次性统一判断全曲括号内容与特殊读音**：
   - 凡官方歌词含括号的片段（含同文回声、异文穿插叠唱、独立英文喊句），**不要急于只删括号留在主唱里**——对照主唱初轴是否塌缩（20ms 碎片/异常短单元）以及 CTC 自由解码是否缺失这些唱词：只要主唱轨未唱出该片段，就应拆分为关联背景行（`background_of`）并补齐 `segment_lyrics(target="words")`、注音与 **`segment_lyrics(target="ruby")`**（务必确认无多拍整块残留）；
   - 确认为义训/振假名（如 `漢字(よみ)`）的，用 `apply_readings` 修正读音并清理括号；
-  - 对连续低置信汉字/多音词（如「私」读 `わたし` 还是 `わたくし`）结合网查和 `inspect_alignment_phonetics(detail="full", candidates=...)` 核实读音，并在**全曲主唱与背景行中统一落实**，避免漏改重复句；
+  - **完整核对全曲每一行的读音**（不要只依赖 `detail="anomalies"` 或仅看低置信告警）：结合 `inspect_alignment_phonetics(detail="summary")` 逐行比对全曲的 `expected_romaji` 与自由解码 `decoded_romaji`；凡出现音拍数增减（如「私」被默认注成 `わたくし` 而自由解码为 `わたし`）、多音汉字、义训或读音可疑处，结合非计时联网资料与 `inspect_alignment_phonetics(detail="full", candidates=...)` 逐一核实，并在**全曲主唱与背景行中统一落实**，避免漏改重复句；
   - 若修改了行结构或读音，重跑一次主唱全曲初轴（`RomajiASR`, `smart_extend="auto"`, 有背景行时先对背景行设 `skip_alignment=true` 且主唱用 `line_role="main"`），再生成未应用的 `NextFire`（`off`）与 `MMS_FA`（`auto`）互补候选。
 
 ### 2. 全曲主唱精调（以风险地图为主线，常规 CV 行保持克制）
