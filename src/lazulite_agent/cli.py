@@ -159,7 +159,7 @@ def _cmd_run_song(cfg: AgentConfig, args: argparse.Namespace) -> int:
             )
     finally:
         llm.close()
-    return 0
+    return 0 if summary.validation.get("clean", True) else 2
 
 
 def main(argv: list[str] | None = None) -> int:
