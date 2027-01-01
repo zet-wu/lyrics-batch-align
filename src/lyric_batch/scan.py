@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from contextlib import contextmanager, nullcontext
 from collections import Counter
 from datetime import datetime, timezone
@@ -13,22 +12,6 @@ from typing import Any
 from .tags import read_track_info
 
 AUDIO_EXTS = {".m4a", ".flac", ".mp3", ".ogg", ".opus", ".wav"}
-
-
-def _norm_key(name: str) -> str:
-    stem = os.path.splitext(name)[0]
-    stem = re.sub(r"^\d{2,3}\s*[-_.]\s*", "", stem)
-    return re.sub(r"[\s_\-・〜～!！?？()（）'’`\".,。，]", "", stem).lower()
-
-
-def _collect_pre_map(pre_dir: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
-    if not pre_dir.is_dir():
-        return out
-    for fn in sorted(os.listdir(pre_dir)):
-        if fn.endswith(".ttml"):
-            out[_norm_key(fn)] = fn
-    return out
 
 
 def load_index(index_path: Path) -> dict[str, Any]:
@@ -90,9 +73,6 @@ def _scan(music_source: Path, lyrics_archive: Path, dry_run: bool) -> dict[str, 
     data = load_index(index_path)
     tracks: dict[str, dict[str, Any]] = data.setdefault("tracks", {})
 
-    human_map = _collect_pre_map(lyrics_archive / "pre" / "human-align")
-    norev_map = _collect_pre_map(lyrics_archive / "pre" / "no-review")
-
     seen: set[str] = set()
     for dirpath, _, filenames in os.walk(music_source):
         for fn in sorted(filenames):
@@ -107,41 +87,20 @@ def _scan(music_source: Path, lyrics_archive: Path, dry_run: bool) -> dict[str, 
             prev = tracks.get(rel, {})
             prev_status = prev.get("status")
 
-            # Check mirrored archive TTML first
             mirrored_ttml_rel = os.path.splitext(rel)[0] + ".ttml"
             mirrored_ttml_path = lyrics_archive / mirrored_ttml_rel
-
-            nk_title = _norm_key(info.title)
-            nk_fn = _norm_key(info.filename)
-            human_match = human_map.get(nk_title) or human_map.get(nk_fn)
-            norev_match = norev_map.get(nk_title) or norev_map.get(nk_fn)
 
             status = prev_status
             archive_path = prev.get("archive_path")
 
-            if prev_status in {"human_done", "gpt_no_review"}:
-                pass
-            elif mirrored_ttml_path.is_file() and prev_status in {None, "pending", "untagged_vocal_type"}:
-                status, archive_path = "existing_ttml", mirrored_ttml_rel
+            if mirrored_ttml_path.is_file():
+                archive_path = mirrored_ttml_rel
+                if prev_status in {None, "pending", "skip_instrumental"}:
+                    status = "existing_ttml"
             elif info.vocal_type == "instrumental":
                 status = "skip_instrumental"
-            elif info.vocal_type is None:
-                status = prev_status or "untagged_vocal_type"
-            else:
-                # vocal track
-                if human_match:
-                    status = "human_done"
-                    archive_path = f"pre/human-align/{human_match}"
-                elif mirrored_ttml_path.is_file() and prev_status in {
-                    "aligned_t0", "aligned_t1", "aligned_t2_partial", "human_done"
-                }:
-                    status = prev_status
-                    archive_path = mirrored_ttml_rel
-                elif norev_match and prev_status in {None, "pending", "gpt_no_review"}:
-                    status = "gpt_no_review"
-                    archive_path = f"pre/no-review/{norev_match}"
-                elif prev_status in {None, "skip_instrumental", "untagged_vocal_type"}:
-                    status = "pending"
+            elif prev_status in {None, "skip_instrumental"}:
+                status = "pending"
 
             tracks[rel] = {
                 **prev,
@@ -182,7 +141,7 @@ def update_tracks(index_path: Path, changes: dict[str, dict[str, Any]]) -> None:
         latest = load_index(index_path)
         for rel, fields in changes.items():
             row = latest["tracks"][rel]
-            if row.get("status") in {"human_done", "gpt_no_review", "existing_ttml"}:
+            if row.get("status") == "existing_ttml":
                 continue
             if (row.get("archive_path") or str(row.get("status")).startswith(("aligned_", "degraded_"))) and "clean_file" in fields:
                 continue

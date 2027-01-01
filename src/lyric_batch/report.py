@@ -1,4 +1,4 @@
-"""Read-only quality review of job diagnostics or an archived library index."""
+"""Read-only quality review of job diagnostics."""
 import argparse
 from collections import Counter
 import json
@@ -13,16 +13,14 @@ from .quality import STATUS
 
 # Ordered by the next action, with missing or stale drafts first.
 LABELS = {
-    "pending": ("未分级", None, "补齐诊断或重新打轴"),
-    "T3": ("T3", None, "先查版本、重叠声部和整段错轴"),
-    "T2_anomaly": ("T2 局部待核", "C", "检查挤压、漂移和极短音节"),
-    "T2_bg": ("T2 伴唱待核", "C", "核对主唱和伴唱"),
-    "T1": ("T1", "B", "试听局部疑点"),
-    "T0": ("T0", "B", "抽查首尾和段落转换"),
-    "A": ("AI 精制", "A", "按需抽查"),
-    "S": ("人工精校", "S", "按需抽查"),
+    "pending": ("未分级", "补齐诊断或重新打轴"),
+    "T3": ("T3", "先查版本、重叠声部和整段错轴"),
+    "T2_anomaly": ("T2 局部待核", "检查挤压、漂移和极短音节"),
+    "T2_bg": ("T2 伴唱待核", "核对主唱和伴唱"),
+    "T1": ("T1", "试听局部疑点"),
+    "T0": ("T0", "抽查首尾和段落转换"),
 }
-BY_STATUS = {v: k for k, v in STATUS.items()} | {"human_done": "S", "gpt_no_review": "A"}
+BY_STATUS = {v: k for k, v in STATUS.items()}
 
 
 def clock(value):
@@ -56,8 +54,8 @@ def findings(diag, prep, mapping):
     words = japanese_words(prep)
 
     def point(reason, line, word=None, ms=None, text=None):
-        if word and 0 < line <= len(lines) and word <= len(lines[line-1]["units"]):
-            text = lines[line-1]["units"][word-1]["surface"]
+        if word and 0 < line <= len(lines) and word <= len(lines[line - 1]["units"]):
+            text = lines[line - 1]["units"][word - 1]["surface"]
         return dict(reason=reason, line=line, word=word, text=text, time=clock(ms),
                     split_lines=mapping.get(f"{sid}-L{line}"))
 
@@ -83,8 +81,8 @@ def findings(diag, prep, mapping):
     for item in diag.get("review", []):
         line = re.fullmatch(r"line-(\d+)", item.get("line_id") or "")
         if line:
-            values = [v for v in (item.get("candidates_ms") or {}).values() if isinstance(v, list) and len(v)==2]
-            spread = max((max(x)-min(x) for x in zip(*values)), default=0)
+            values = [v for v in (item.get("candidates_ms") or {}).values() if isinstance(v, list) and len(v) == 2]
+            spread = max((max(x) - min(x) for x in zip(*values)), default=0)
             if spread > 150 or any("unresolved" in r or "forced_1ms" in r for r in item.get("reasons", [])):
                 i, j, text = words.get(item.get("object_id"), (int(line[1]), None, None))
                 label = f"模型分歧 {spread} 毫秒" if spread > 150 else "对齐缺口"
@@ -131,7 +129,7 @@ def build(rows):
     songs = []
     for sid, title, diag, points in rows:
         key = BY_STATUS.get(diag.get("status"), "pending")
-        label, grade, action = LABELS[key]
+        label, action = LABELS[key]
         metrics = diag.get("metrics") or {}
         reasons = metrics.get("grade_reasons") or []
         if not reasons:
@@ -139,7 +137,7 @@ def build(rows):
                       "lrc_drift_lines": "漂移行数", "exported_lt25": "不足 25 毫秒",
                       "collapsed_lines": "挤压行号"}
             reasons = [f"{label} {metrics[k]}" for k, label in labels.items() if metrics.get(k)]
-        songs.append(dict(id=sid, title=title, category=key, label=label, site_grade=grade,
+        songs.append(dict(id=sid, title=title, category=key, label=label,
                           tier_final=key[:2] if key.startswith("T") else None,
                           status=diag.get("status"), action=action, reasons=reasons, findings=points))
     songs.sort(key=lambda s: (list(LABELS).index(s["category"]), -len(s["findings"])))
@@ -156,7 +154,7 @@ def markdown(report):
         out.append(f"| {LABELS[key][0]} | {item['count']} | {item['percent']}% |")
     for song in report["songs"]:
         title = str(song["title"]).replace("\n", " ")
-        out.extend(["", f"## {song['site_grade'] or '—'} · {song['label']} · {song['id']} · {title}", "", song["action"] + "。"])
+        out.extend(["", f"## {song['label']} · {song['id']} · {title}", "", song["action"] + "。"])
         if song["reasons"]:
             out.append("。".join(song["reasons"]) + "。")
         for p in song["findings"][:5]:
@@ -166,29 +164,20 @@ def markdown(report):
             if p["text"]:
                 where += f"「{p['text']}」"
             if p["split_lines"]:
-                where += "（拆行后第 " + "、".join(map(str,p["split_lines"])) + " 行）"
+                where += "（拆行后第 " + "、".join(map(str, p["split_lines"])) + " 行）"
             out.append(f"- {p['time'] or ''} {where}，{p['reason']}")
         if len(song["findings"]) > 5:
-            out.append(f"另有 {len(song['findings'])-5} 项，详见 JSON 报告。")
+            out.append(f"另有 {len(song['findings']) - 5} 项，详见 JSON 报告。")
     return "\n".join(out) + "\n"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="lyric-batch report")
-    group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--job-dir", type=Path)
-    group.add_argument("--index", type=Path, help="Library index.json with archived grades")
+    parser.add_argument("--job-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path)
     args = parser.parse_args(argv)
-    if args.index:
-        tracks = read(args.index)["tracks"]
-        report = build((path, row.get("title") or path, row, [])
-                       for path, row in tracks.items() if row.get("status") in BY_STATUS)
-    else:
-        report = build(job_rows(args.job_dir))
-    out = args.out_dir or args.job_dir or Path.cwd()
-    if args.index and args.index.resolve() == (out / "quality.json").resolve():
-        raise ValueError("Choose a different output directory to preserve the source index")
+    report = build(job_rows(args.job_dir))
+    out = args.out_dir or args.job_dir
     out.mkdir(parents=True, exist_ok=True)
     save(out / "quality.json", report)
     (out / "quality.md").write_text(markdown(report), encoding="utf-8")

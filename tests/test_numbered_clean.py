@@ -192,7 +192,7 @@ def test_pack_folders_and_fetched_lyrics(job, monkeypatch):
     folder, _ = job
     root = folder.parent
     tracks = {
-        name: dict(rel_path=name, folder=name, status="pending" if name == "a" else "untagged_vocal_type",
+        name: dict(rel_path=name, folder=name, status="pending",
                    vocal_type="vocal" if name == "a" else None)
         for name in "abc"
     }
@@ -203,15 +203,13 @@ def test_pack_folders_and_fetched_lyrics(job, monkeypatch):
     info.vocal_type = None
     (root / "S001.lrc").write_text("[00:01.00]星")
     options = dict(folders=["b", "a"], fetched_lyrics=root)
-    assert clean_io.pack_batches(root, root, root, "clean", **options)["total_selected"] == 1
-    clean_io.pack_batches(root, root, root, "clean", include_untagged=True, **options)
+    assert clean_io.pack_batches(root, root, root, "clean", only_tagged_vocal=True, **options)["total_selected"] == 1
+    clean_io.pack_batches(root, root, root, "clean", **options)
     rows = json.loads((folder / "manifest.json").read_text())
     assert [(r["rel_path"], r["origin"]) for r in rows] == [("b", "fetched"), ("a", "empty")]
     assert "<EMPTY_FETCH_WEB>" in (folder / "input/batch_01.txt").read_text()
     info.vocal_type = "instrumental"
-    assert clean_io.pack_batches(root, root, root, "clean", include_untagged=True, **options)["total_selected"] == 1
-    with pytest.raises(ValueError):
-        clean_io.pack_batches(root, root, root, "clean", include_untagged=True)
+    assert clean_io.pack_batches(root, root, root, "clean", **options)["total_selected"] == 1
 
 
 def test_web_source_rows():
@@ -268,11 +266,11 @@ def test_session_groups_pack_and_pull(job):
     assert rep["songs_ok"] == 1 and rep["songs_not_found"] == 1 and not rep["missing_songs"]
 
 
-def test_pack_skips_pre_existing_archive(job):
+def test_pack_skips_mirrored_existing_ttml(job):
     folder, _ = job
     root = folder.parent
-    (root / "pre/human-align").mkdir(parents=True)
-    (root / "pre/human-align/Song A.ttml").write_text("<tt/>", encoding="utf-8")
+    (root / "f1").mkdir(parents=True)
+    (root / "f1/01 - Song A.ttml").write_text("<tt/>", encoding="utf-8")
     tracks = {
         "f1/01 - Song A.m4a": dict(rel_path="f1/01 - Song A.m4a", folder="f1", title="Song A", status="pending", vocal_type="vocal"),
         "f1/02 - Song B.m4a": dict(rel_path="f1/02 - Song B.m4a", folder="f1", title="Song B", status="pending", vocal_type="vocal"),
@@ -280,7 +278,6 @@ def test_pack_skips_pre_existing_archive(job):
     clean_io.save_index(root / "index.json", {"tracks": tracks})
     res = clean_io.pack_batches(root, root, root, "precheck", folder="f1")
     assert res["total_selected"] == 1
-    assert len(res["skipped_pre_existing"]) == 1
 
 
 def test_remote_duplicate_detection_and_rescue_adoption(monkeypatch):

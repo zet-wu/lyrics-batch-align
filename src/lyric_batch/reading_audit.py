@@ -173,6 +173,7 @@ def scan_and_package_readings(
     lyrics_archive: Path,
     romajiasr_full_dir: Path | None = None,
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     upload: bool = False,
     chunk_size: int = 85,
     sessions: int = 1,
@@ -377,7 +378,7 @@ def scan_and_package_readings(
     }
     stats["num_files"] = handoff.package_rows(job_dir, "reading-review", sources,
         sessions=sessions, chunk_size=chunk_size, focus=batch_focus, upload=rclone_remote if upload else None,
-        targets=targets)
+        targets=targets, remote_root=remote_root)
     handoff.save(out_dir / "scan_summary.json", stats)
     return stats
 
@@ -405,11 +406,13 @@ def apply_neon_reading_reviews(
     *,
     job_dir: Path,
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     skip_download: bool = True,
 ) -> dict[str, Any]:
-    """Pull Neon reading-review outputs, validate IDs, and patch cleaned_songs ruby overrides cleanly."""
+    """Pull reading-review outputs, validate IDs, and patch cleaned_songs ruby overrides cleanly."""
     rev_dir = job_dir / "reading-review"
-    groups = handoff.begin_review(job_dir, "reading-review", None if skip_download else rclone_remote)
+    groups = handoff.begin_review(job_dir, "reading-review", None if skip_download else rclone_remote,
+                                  remote_root=remote_root)
     # Collect expected IDs & guessed-tag metadata from input files
     inputs = {}
     expected_ids: list[str] = []
@@ -601,9 +604,11 @@ def main(argv=None):
     p_scan.add_argument("--sessions", type=int, default=1)
     p_scan.add_argument("--focus", default="")
     p_scan.add_argument("--rclone-remote", default="gdrive")
-    p_app = sub.add_parser("apply", help="Pull Neon reading-review outputs and patch cleaned_songs")
+    p_scan.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
+    p_app = sub.add_parser("apply", help="Pull reading-review outputs and patch cleaned_songs")
     p_app.add_argument("--job-dir", required=True)
     p_app.add_argument("--rclone-remote", default="gdrive")
+    p_app.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
     transfer = p_app.add_mutually_exclusive_group()
     transfer.add_argument("--download", action="store_true")
     transfer.add_argument("--skip-download", action="store_true", help=argparse.SUPPRESS)
@@ -617,11 +622,12 @@ def main(argv=None):
             extra_flags_path=Path(a.extra_flags).resolve() if a.extra_flags else None,
             chunk_size=a.chunk_size,
             upload=a.upload, sessions=a.sessions, focus=a.focus, rclone_remote=a.rclone_remote,
+            remote_root=a.remote_root,
         )
     else:
         res = apply_neon_reading_reviews(
             job_dir=Path(a.job_dir).resolve(),
-            skip_download=not a.download, rclone_remote=a.rclone_remote,
+            skip_download=not a.download, rclone_remote=a.rclone_remote, remote_root=a.remote_root,
         )
     print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
 

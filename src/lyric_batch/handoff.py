@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 
 from .review_notes import NOTES_PROMPT, input_name, result_files
 
+DEFAULT_REMOTE_ROOT = "lyric-batch"
+
 
 def component(value: str) -> str:
     if not re.fullmatch(r"[\w][\w.-]*", value):
@@ -99,7 +101,8 @@ def song_id(row):
     return row.get("song_id") or row["id"].split("-")[0]
 
 
-def package_rows(job, stage, sources, *, sessions, chunk_size, focus, upload, targets, width=15):
+def package_rows(job, stage, sources, *, sessions, chunk_size, focus, upload, targets, width=15,
+                 remote_root=DEFAULT_REMOTE_ROOT):
     """Distribute by song across task types, then by output file within a session."""
     if sessions < 1 or chunk_size < 1:
         raise ValueError("sessions and chunk size must be positive")
@@ -142,7 +145,7 @@ def package_rows(job, stage, sources, *, sessions, chunk_size, focus, upload, ta
                         f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 count += len(chunk)
                 total_files += 1
-        remote = f"Lazulite-Lyric-Clean/{component(job.name)}/{folder.relative_to(job).as_posix()}"
+        remote = f"{remote_root.strip('/')}/{component(job.name)}/{folder.relative_to(job).as_posix()}"
         write_packet(folder, remote, stage, count, focus, upload, width)
         listing.append({"session": folder.name, "count": count})
     if len(loads) > 1:
@@ -177,13 +180,16 @@ def receive(folder, remote=None):
         raise ValueError(f"Duplicate result files: {output}")
 
 
-def begin_review(job, stage, remote, archive=None):
+def begin_review(job, stage, remote, archive=None, remote_root=DEFAULT_REMOTE_ROOT):
     root = job / stage
     if not root.is_dir():
         raise FileNotFoundError(root)
     groups = packets(root)
     for folder in groups:
-        source = f"{remote}:Lazulite-Lyric-Clean/{job.name}/{folder.relative_to(job).as_posix()}/output"
+        packet = folder / "packet.json"
+        saved_remote = read(packet).get("remote") if packet.is_file() else None
+        remote_path = saved_remote or f"{remote_root.strip('/')}/{job.name}/{folder.relative_to(job).as_posix()}"
+        source = f"{remote}:{remote_path}/output"
         receive(folder, source if remote else None)
     if (root / "targets.json").exists():
         for sid, expected in read(root / "targets.json").items():

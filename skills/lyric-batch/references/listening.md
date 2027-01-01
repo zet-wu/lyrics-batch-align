@@ -41,19 +41,6 @@ lyric-batch report --job-dir runs/clean/spring
 
 多语言的 8% 和 4% 是依据历史制作记录设定的默认值（短曲单元少，一两处分歧就可能降档，建议直接试听）。更换模型后如需重标阈值，修改 `src/lyric_batch/quality.py` 中的 `T0_DISAGREEMENT_LIMIT` 并在作业副本上重跑 `produce`（单独跑 `report` 沿用已有分级）。
 
-## 统计已归档曲库
-
-```sh
-lyric-batch report --index "$LYRICS_ARCHIVE_DIR/index.json" --out-dir runs/library-review
-```
-
-该模式统计索引中已归档曲目的制作分级，并按 Lazulite TTML 歌词站的展示分级汇总：
-
-- **S（人工精校） / A（AI 精制）**：仅从索引既有的 `human_done`、`gpt_no_review` 读取，校订、抽听或运行 `report` 不会自动升级。
-- **B**：对应 T0、T1。
-- **C**：对应 T2（区分「伴唱待核」与「局部待核」）。
-- **T3**：暂不展示。
-
 ## 试听排查与记录
 
 试听前合并清洗备注、读音冲突和初轴诊断，按拆行后的新行号整理清单，让人点开音频就知道要听什么：

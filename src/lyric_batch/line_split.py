@@ -189,6 +189,7 @@ def package_overlong_lines(
     sessions: int = 1,
     focus: str = "",
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     upload: bool = False,
 ) -> dict[str, Any]:
     """Find all main lines with visual_len > min_visual_len and pack for Neon Task subagent splitting."""
@@ -258,7 +259,7 @@ def package_overlong_lines(
 
     num_files = handoff.package_rows(job_dir, "line-split", {"split": (_FILE_HEADER, items)},
         sessions=sessions, chunk_size=chunk_size, focus=focus, upload=rclone_remote if upload else None,
-        targets=targets, width=min_visual_len)
+        targets=targets, width=min_visual_len, remote_root=remote_root)
     summary = {
         "min_visual_len": min_visual_len,
         "total_lines": len(items),
@@ -450,9 +451,10 @@ def apply_line_splits(
     job_dir: Path,
     lyrics_archive: Path,
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     skip_download: bool = True,
 ) -> dict[str, Any]:
-    """Pull Neon line-split outputs and losslessly split TTML <p> elements in lyrics_archive."""
+    """Pull line-split outputs and losslessly split TTML <p> elements in lyrics_archive."""
     ET.register_namespace("", _TTML_NS)
     ET.register_namespace("ttm", _TTM_NS)
     ET.register_namespace("tts", _TTS_NS)
@@ -460,7 +462,8 @@ def apply_line_splits(
     ET.register_namespace("itunes", _ITUNES_NS)
 
     ls_dir = job_dir / "line-split"
-    groups = handoff.begin_review(job_dir, "line-split", None if skip_download else rclone_remote, lyrics_archive)
+    groups = handoff.begin_review(job_dir, "line-split", None if skip_download else rclone_remote,
+                                  lyrics_archive, remote_root=remote_root)
     requests = {}
     expected_ids: list[str] = []
     for f in sorted(p for group in groups for p in (group / "input").glob("*.txt")):
@@ -667,10 +670,12 @@ def main(argv=None):
     p_pack.add_argument("--sessions", type=int, default=1)
     p_pack.add_argument("--focus", default="")
     p_pack.add_argument("--rclone-remote", default="gdrive")
-    p_app = sub.add_parser("apply", help="Pull Neon split outputs and losslessly split TTML <p> elements")
+    p_pack.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
+    p_app = sub.add_parser("apply", help="Pull split outputs and losslessly split TTML <p> elements")
     p_app.add_argument("--job-dir", required=True)
     p_app.add_argument("--lyrics-archive", required=True)
     p_app.add_argument("--rclone-remote", default="gdrive")
+    p_app.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
     transfer = p_app.add_mutually_exclusive_group()
     transfer.add_argument("--download", action="store_true")
     transfer.add_argument("--skip-download", action="store_true", help=argparse.SUPPRESS)
@@ -683,12 +688,13 @@ def main(argv=None):
             min_visual_len=a.min_visual_len,
             chunk_size=a.chunk_size,
             upload=a.upload, sessions=a.sessions, focus=a.focus, rclone_remote=a.rclone_remote,
+            remote_root=a.remote_root,
         )
     else:
         res = apply_line_splits(
             job_dir=Path(a.job_dir).resolve(),
             lyrics_archive=Path(a.lyrics_archive).resolve(),
-            skip_download=not a.download, rclone_remote=a.rclone_remote,
+            skip_download=not a.download, rclone_remote=a.rclone_remote, remote_root=a.remote_root,
         )
     print(json.dumps(res, ensure_ascii=False, indent=2), flush=True)
 

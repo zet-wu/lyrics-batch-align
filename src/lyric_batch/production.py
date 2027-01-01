@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .handoff import digest, read, save
 from .multilingual import config_digest
-from .scan import _collect_pre_map, _norm_key, index_lock, load_index, save_index
+from .scan import index_lock, load_index, save_index
 
 
 def selected(job, ids):
@@ -128,8 +128,6 @@ def archive_job(job, archive, ids=None, write=False):
     targets = set()
     with index_lock(index):
         data = load_index(index)
-        pre = {**_collect_pre_map(archive / "pre" / "human-align"),
-               **_collect_pre_map(archive / "pre" / "no-review")}
         for m in selected(job, ids):
             sid, rel = m["song_id"], m["rel_path"]
             row = data["tracks"][rel]
@@ -154,8 +152,7 @@ def archive_job(job, archive, ids=None, write=False):
             if not dest.resolve().is_relative_to(archive.resolve()) or not src.resolve().is_relative_to(staged.resolve()):
                 raise ValueError(f"{sid}: path outside archive")
             if (dest.exists() or dest in targets or row.get("archive_path") or row.get("source_missing")
-                    or row.get("status") not in {"cleaned", "clean_review", "pending"}
-                    or _norm_key(Path(rel).name) in pre or _norm_key(row.get("title", "")) in pre):
+                    or row.get("status") not in {"cleaned", "clean_review", "pending"}):
                 raise FileExistsError(f"{sid}: check source and existing work for {rel}")
             if row.get("clean_file") and Path(row["clean_file"]).resolve() != clean.resolve():
                 raise ValueError(f"{sid}: library points to another job")

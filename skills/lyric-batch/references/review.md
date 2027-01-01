@@ -48,13 +48,13 @@ python -c 'import json,sys; r=json.load(open(sys.argv[1])); print({k:r[k] for k 
 
 ```sh
 lyric-batch pack --job summer --session s1:AlbumA --session s2:AlbumB,AlbumC \
-  --include-untagged --language ja --batch-size 20 --max-bytes 90000 \
+  --language ja --batch-size 20 --max-bytes 90000 \
   --focus "核对现场版的口白、观众应答和重复副歌。" \
-  --rclone-remote gdrive --upload
+  --rclone-remote gdrive --remote-root lyric-batch --upload
 ```
 
 1. **三层拆分**：`--session` 控制并行网页会话数（按额度和并发），`--batch-size` / `--max-bytes` 控制单文件大小（防止输出截断——清洗输出体积可达输入的 3–4 倍），会话内部再按整曲分成子任务。
-2. **启动**：把本地各会话目录下的 `START.md` 直接交给用户粘贴到对应网页会话（如 `Lazulite-Lyric-Clean/summer/sessions/s1/`）。支持 Task 时按整曲并行，否则顺序处理。
+2. **启动**：把本地各会话目录下的 `START.md` 直接交给用户粘贴到对应网页会话（默认远端路径如 `lyric-batch/summer/sessions/s1/`，可通过 `--remote-root` 自定义）。支持 Task 时按整曲并行，否则顺序处理。
 3. **写回规范**：保持 `input/` 不动，在 `output/` 新建结果（清洗命名为 `batch_01_cleaned.txt`，读音和拆行沿用输入文件名；Google 文档可导出为纯文本）。
 4. **收件与冲突处理**：完成后执行 `lyric-batch pull --job summer --download --rclone-remote gdrive`。若远端出现同名多份，用 `rclone lsjson` 查 ID 分别留存比对，不要仅按时间戳覆盖。重做某阶段前，先把原阶段目录移到备份目录并换用新的远端目录或作业名。
 

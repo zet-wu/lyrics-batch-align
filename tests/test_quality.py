@@ -68,14 +68,3 @@ def test_report_pending_split_and_stale(tmp_path):
     save(clean, {"changed": True})
     main(["--job-dir", str(job)])
     assert read(job/"quality.json")["summary"]["pending"]["count"] == 2
-
-
-def test_index_grades(tmp_path):
-    index = tmp_path/"index.json"
-    save(index, {"tracks": {k: {"status": k} for k in
-          ["human_done","gpt_no_review","aligned_t0","aligned_t2_anomaly","degraded_t3","pending"]}})
-    before = digest(index)
-    main(["--index",str(index),"--out-dir",str(tmp_path)])
-    rows = read(tmp_path/"quality.json")["songs"]
-    assert [r["site_grade"] for r in rows] == [None,"C","B","A","S"]
-    assert digest(index) == before

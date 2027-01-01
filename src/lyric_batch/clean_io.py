@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-from .scan import _collect_pre_map, _norm_key, load_index, save_index, update_tracks
+from .scan import load_index, save_index, update_tracks
 from . import handoff
 from .review_notes import collect_notes, input_name, result_files
 from .tags import read_track_info
@@ -96,10 +96,11 @@ def pack_batches(
     folder: str | None = None,
     batch_size: int = 37,
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     upload: bool = False,
     include_existing: bool = False,
     folders: list[str] | None = None,
-    include_untagged: bool = False,
+    only_tagged_vocal: bool = False,
     fetched_lyrics: Path | None = None,
     session_groups: list[tuple[str, list[str]]] | None = None,
     focus: str = "",
@@ -113,11 +114,7 @@ def pack_batches(
     data = load_index(index_path)
     tracks = data.get("tracks", {})
 
-    skip_statuses = (
-        {"human_done", "gpt_no_review"}
-        if include_existing
-        else {"human_done", "gpt_no_review", "cleaned", "aligned_t0", "aligned_t1", "aligned_t2_partial"}
-    )
+    skip_statuses = set() if include_existing else {"cleaned", "existing_ttml"}
     if not index_path.is_file():
         raise FileNotFoundError(f"Run scan first: {index_path}")
     if sum(bool(x) for x in (folder, folders, session_groups)) > 1:
@@ -141,12 +138,6 @@ def pack_batches(
         ordered_folders = list(folders)
 
     order = {name: i for i, name in enumerate(ordered_folders)}
-    if include_untagged and not order:
-        raise ValueError("Include untagged tracks only in explicitly selected folders")
-
-    human_pre = _collect_pre_map(lyrics_archive / "pre" / "human-align")
-    norev_pre = _collect_pre_map(lyrics_archive / "pre" / "no-review")
-    skipped_pre_existing: list[dict[str, str]] = []
 
     selected: list[dict[str, Any]] = []
     for rel in sorted(tracks, key=lambda r: (order.get(tracks[r].get("folder"), len(order)), r)):
@@ -157,25 +148,20 @@ def pack_batches(
             continue
         if order and t.get("folder") not in order:
             continue
-        if include_untagged and not t.get("vocal_type") and t.get("status") == "untagged_vocal_type":
+        if t.get("vocal_type") == "instrumental" or t.get("status") == "skip_instrumental":
+            continue
+        if only_tagged_vocal and t.get("vocal_type") != "vocal":
+            continue
+        if not t.get("vocal_type"):
             info = read_track_info(str(music_source / rel), str(music_source))
             if info.vocal_type == "instrumental" or re.search(
                 r"instrumental|off[ _-]*vocal|karaoke|カラオケ|伴奏|纯音乐", info.title, re.I
             ):
                 continue
-        elif t.get("vocal_type") != "vocal":
-            continue
         if t.get("status") in skip_statuses:
             continue
-        if t.get("status") not in {"pending", "pending_clean", "untagged_vocal_type"} and not include_existing:
+        if t.get("status") not in {"pending", "pending_clean"} and not include_existing:
             continue
-        if not include_existing:
-            rk = _norm_key(Path(rel).name)
-            tk = _norm_key(str(t.get("title") or ""))
-            hit = human_pre.get(rk) or human_pre.get(tk) or norev_pre.get(rk) or norev_pre.get(tk)
-            if hit:
-                skipped_pre_existing.append({"rel_path": rel, "pre_file": hit})
-                continue
         selected.append(t)
 
     fetched_by_rel: dict[str, str] = {}
@@ -189,7 +175,7 @@ def pack_batches(
     ):
         raise FileExistsError(f"Job already in use: {job_dir}. Choose a new job name.")
     job_dir.mkdir(parents=True, exist_ok=True)
-    remote_root = f"Lazulite-Lyric-Clean/{job_name}"
+    remote_job_root = f"{remote_root.strip('/')}/{job_name}"
 
     def _build_song_block(
         sid: str, item: dict[str, Any], batch_name: str, session_name: str | None
@@ -271,7 +257,7 @@ def pack_batches(
         s_in.mkdir(parents=True, exist_ok=True)
         for old in s_in.glob("batch_*.txt"):
             old.unlink()
-        sess_remote = remote_root + (f"/sessions/{sess_name}" if sess_name else "")
+        sess_remote = remote_job_root + (f"/sessions/{sess_name}" if sess_name else "")
         tracks_here = [t for t in selected if folder_to_session.get(t.get("folder")) == sess_name]
         chunks = []
         size = 0
@@ -308,12 +294,11 @@ def pack_batches(
                                             "lyrics_archive": str(lyrics_archive.resolve())})
     res: dict[str, Any] = {
         "job_dir": str(job_dir),
-        "remote_folder": f"{rclone_remote}:{remote_root}",
+        "remote_folder": f"{rclone_remote}:{remote_job_root}",
         "total_selected": len(selected),
         "num_batches": num_batches,
         "batch_files": batch_files,
         "uploaded": upload,
-        "skipped_pre_existing": skipped_pre_existing,
         "overlap_candidates": sum(1 for m in manifest if m.get("overlap_check")),
     }
     if sessions_summary:
@@ -632,6 +617,7 @@ def pull_and_verify(
     work_root: Path,
     job_name: str,
     rclone_remote: str = "gdrive",
+    remote_root: str = handoff.DEFAULT_REMOTE_ROOT,
     skip_download: bool = True,
 ) -> dict[str, Any]:
     job_dir = work_root / handoff.component(job_name)
@@ -647,7 +633,10 @@ def pull_and_verify(
     input_dirs = []
     output_dirs = []
     for folder in handoff.packets(job_dir):
-        remote = f"{rclone_remote}:Lazulite-Lyric-Clean/{folder.relative_to(work_root).as_posix()}/output"
+        packet = folder / "packet.json"
+        saved_remote = handoff.read(packet).get("remote") if packet.is_file() else None
+        remote_path = saved_remote or f"{remote_root.strip('/')}/{folder.relative_to(work_root).as_posix()}"
+        remote = f"{rclone_remote}:{remote_path}/output"
         handoff.receive(folder, None if skip_download else remote)
         input_dirs.append(folder / "input")
         output_dirs.append(("" if folder == job_dir else folder.name, folder / "output"))
@@ -803,7 +792,7 @@ def pull_and_verify(
                 updates[rel] = {"tier_pre": pre_tier, "clean_file": str(song_json_path)}
                 tracks[rel]["tier_pre"] = pre_tier
                 tracks[rel]["clean_file"] = str(song_json_path)
-                if tracks[rel]["status"] in {"untagged_vocal_type", "pending", "pending_clean", "clean_review", "cleaned", "clean_not_found"}:
+                if tracks[rel]["status"] in {"pending", "pending_clean", "clean_review", "cleaned", "clean_not_found"}:
                     tracks[rel]["status"] = {
                         "needs_review": "clean_review", "not_found": "clean_not_found"
                     }.get(status, "cleaned")

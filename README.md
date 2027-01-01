@@ -66,7 +66,7 @@ lyric-batch language local-yue ngaa4 --config examples/languages.toml
 | `lyric-batch split` / `romanize` | 打包并应用长行拆分；合入 Studio 生成的日语定时罗马字 |
 | `lyric-batch transliterate` | 保留已有人工 TTML 的字轴，单独补一条定时音译轨 |
 | `lyric-batch language` | 预览某个读音在不同配置下的注音、音译与 `mms_input` |
-| `lyric-batch report` | 生成整批质量分级报告（`quality.md` / `quality.json`）或统计归档曲库 |
+| `lyric-batch report` | 生成整批质量分级报告（`quality.md` / `quality.json`） |
 | `lyric-batch confirm` / `archive` | 记录听审确认；校验并归档到正式歌词目录 |
 
 ## 快速开始
@@ -100,7 +100,7 @@ export MUSIC_SOURCE_DIR=runs/demo/music
 export LYRICS_ARCHIVE_DIR=runs/demo/lyrics
 
 lyric-batch scan
-lyric-batch pack --job demo --folder Sample --include-untagged --language ja
+lyric-batch pack --job demo --folder Sample --language ja
 ```
 
 此时可以打开 `runs/clean/demo/input/batch_01.txt` 查看原始输入：第 1 行是标题标签，后 2 行才是演唱正文。正式使用时由 Agent 按作业目录下的 `PROMPT.md` 完成校订并写入 `output/`，这里直接复制示例回复并回读：
@@ -123,10 +123,10 @@ export MUSIC_SOURCE_DIR="$HOME/Music"
 export LYRICS_ARCHIVE_DIR="$HOME/Lyrics"
 lyric-batch scan --dry-run
 lyric-batch scan
-lyric-batch pack --job spring --folder Sample --include-untagged --language ja
+lyric-batch pack --job spring --folder Sample --language ja
 ```
 
-如果音频已用 `VOCAL_TYPE=vocal` 标记人声曲，去掉 `--include-untagged` 即可自动过滤纯音乐；没有这类标签时，打包后先核对 `manifest.json` 里的曲目范围（尤其是伴奏、短版和现场版）。每批任务使用新的作业名。
+默认会包含所有未标记为 `VOCAL_TYPE=instrumental` 且标题不含明显伴奏字样的曲目；如果曲库已用 `VOCAL_TYPE=vocal` 完整标记人声曲，可加 `--only-tagged-vocal` 仅选择已标记曲目。打包后先核对 `manifest.json` 里的选曲范围（尤其是伴奏、短版和现场版）。每批任务使用新的作业名。
 
 ## 批量校订与跨会话交接
 
@@ -158,7 +158,7 @@ lyric-batch report --job-dir runs/clean/spring
 | **T1** | 少量局部疑点；抽查报告标出的个别读音、补时位置或模型分歧点 |
 | **T0** | 各项指标在安全范围内；抽听开头、结尾和段落转换即可 |
 
-归档前的成品暂存在 `archive_stage/`，听审确认后再通过 `lyric-batch archive --write` 写入正式目录。各档阈值与已归档曲库统计方式见[分级与听审指南](skills/lyric-batch/references/listening.md)。
+归档前的成品暂存在 `archive_stage/`，听审确认后再通过 `lyric-batch archive --write` 写入正式目录。各档阈值与听审排查方式见[分级与听审指南](skills/lyric-batch/references/listening.md)。
 
 ## 文档导航
 

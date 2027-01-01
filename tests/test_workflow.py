@@ -60,7 +60,7 @@ def test_local_packet_and_missing_reply(tmp_path, library):
     music, archive = library
     scan_library(music, archive)
     res = pack_batches(music, archive, tmp_path, "album", folder="Sample", language="ja",
-                       include_untagged=True, max_bytes=1, focus="核对短版")
+                       max_bytes=1, focus="核对短版")
     assert res["num_batches"] == 2
     job = tmp_path / "album"
     assert h.read(job / "manifest.json")[0]["origin"] == "sidecar"

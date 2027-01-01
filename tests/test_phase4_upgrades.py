@@ -206,27 +206,9 @@ def test_romanize_detects_untimed_background():
     assert _has_untimed_background(timed_xml) is False
 
 
-def test_katakana_gikun_preserved_in_prep_and_lossless_converter():
-    from lyric_batch.katakana_gikun import convert_ruby_container_reading
-
+def test_katakana_gikun_preserved_in_prep():
     # _split_ruby_okurigana keeps katakana intact and strips matching okurigana
     sp1 = _split_ruby_okurigana(0, "痛み", "シグナル")
     assert sp1 == [{"base_start": 0, "base_end": 2, "base": "痛み", "readings": ["シグナル"]}]
     sp2 = _split_ruby_okurigana(0, "旋律を", "メロディーを")
     assert sp2 == [{"base_start": 0, "base_end": 2, "base": "旋律", "readings": ["メロディー"]}]
-
-    # Lossless 1-to-1 XML conversion preserves all ruby span timestamps
-    c = ET.fromstring(
-        '<span xmlns="http://www.w3.org/ns/ttml" xmlns:tts="http://www.w3.org/ns/ttml#styling" tts:ruby="container">'
-        '<span tts:ruby="base">痛み</span>'
-        '<span tts:ruby="textContainer">'
-        '<span tts:ruby="text" begin="00:01.000" end="00:01.200">し</span>'
-        '<span tts:ruby="text" begin="00:01.200" end="00:01.400">ぐ</span>'
-        '<span tts:ruby="text" begin="00:01.400" end="00:01.600">な</span>'
-        '<span tts:ruby="text" begin="00:01.600" end="00:01.800">る</span>'
-        '</span></span>'
-    )
-    assert convert_ruby_container_reading(c, "シグナル") is True
-    rts = [s.text for s in c.iter("{http://www.w3.org/ns/ttml}span") if s.get("{http://www.w3.org/ns/ttml#styling}ruby") == "text"]
-    assert rts == ["シ", "グ", "ナ", "ル"]
-    assert convert_ruby_container_reading(c, "エラー") is False

@@ -8,7 +8,6 @@ import sys
 from importlib import import_module
 from pathlib import Path
 
-from .align_batch import align_job
 from .clean_io import pack_batches, pull_and_verify
 from .prep_cpu import prep_job, run_prep_with_temp_studio
 from . import handoff
@@ -93,11 +92,12 @@ def _main() -> None:
         dest="sessions",
         help="Repeatable session definition: name:folder1,folder2",
     )
-    p_pack.add_argument("--include-untagged", action="store_true",
-                        help="Include manually verified untagged vocals in the specified folders")
+    p_pack.add_argument("--only-tagged-vocal", action="store_true",
+                        help="Only include tracks explicitly tagged with VOCAL_TYPE=vocal")
     p_pack.add_argument("--fetched-lyrics", type=Path, help="Directory of song_id.lrc files for this selection")
     p_pack.add_argument("--batch-size", type=int, default=37)
     p_pack.add_argument("--rclone-remote", default="gdrive")
+    p_pack.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
     p_pack.add_argument("--focus", default="", help="Additional review instructions for this job")
     p_pack.add_argument("--language", help="Language code for the selection, e.g. ja or yue")
     p_pack.add_argument("--max-bytes", type=int, help="Approximate byte limit per file, keeping songs together")
@@ -108,6 +108,7 @@ def _main() -> None:
     p_pull.add_argument("--work-root", default="runs/clean")
     p_pull.add_argument("--job", required=True)
     p_pull.add_argument("--rclone-remote", default="gdrive")
+    p_pull.add_argument("--remote-root", default=handoff.DEFAULT_REMOTE_ROOT)
     transfer = p_pull.add_mutually_exclusive_group()
     transfer.add_argument("--download", action="store_true")
     transfer.add_argument("--skip-download", action="store_true", help=argparse.SUPPRESS)
@@ -129,22 +130,11 @@ def _main() -> None:
     p_prep.add_argument("--preview-pending", action="store_true")
     p_prep.add_argument("--force", action="store_true")
 
-    p_align = sub.add_parser("align", help="Run batch Studio fusion alignment & acoustic tiering")
-    p_align.add_argument("--music-source", default=None)
-    p_align.add_argument("--lyrics-archive", default=None)
-    p_align.add_argument("--work-root", default="runs/clean")
-    p_align.add_argument("--job", required=True)
-    p_align.add_argument("--studio-url", default="http://127.0.0.1:18000")
-    p_align.add_argument("--mcp-url", default="http://127.0.0.1:18174/mcp")
-    p_align.add_argument("--song-ids", nargs="*", default=None)
-    p_align.add_argument("--limit", type=int, default=None)
-    p_align.add_argument("--keep-project", action="store_true")
-
     args = parser.parse_args()
 
     if hasattr(args, "job"):
         handoff.component(args.job)
-        if args.cmd in {"pull", "prep", "align"}:
+        if args.cmd in {"pull", "prep"}:
             locations = Path(args.work_root) / args.job / "locations.json"
             if not args.lyrics_archive and not os.getenv("LYRICS_ARCHIVE_DIR") and locations.is_file():
                 args.lyrics_archive = handoff.read(locations)["lyrics_archive"]
@@ -182,10 +172,11 @@ def _main() -> None:
             lyrics_archive=la,
             work_root=Path(args.work_root).resolve(),
             job_name=args.job,
-            folder=args.folder, folders=args.folders, include_untagged=args.include_untagged,
+            folder=args.folder, folders=args.folders, only_tagged_vocal=args.only_tagged_vocal,
             fetched_lyrics=args.fetched_lyrics,
             batch_size=args.batch_size,
             rclone_remote=args.rclone_remote,
+            remote_root=args.remote_root,
             upload=args.upload,
             session_groups=session_groups, focus=args.focus, language=args.language, max_bytes=args.max_bytes,
         )
@@ -197,6 +188,7 @@ def _main() -> None:
             work_root=Path(args.work_root).resolve(),
             job_name=args.job,
             rclone_remote=args.rclone_remote,
+            remote_root=args.remote_root,
             skip_download=not args.download,
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -225,21 +217,6 @@ def _main() -> None:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         if res["errors"]:
             raise SystemExit(1)
-    elif args.cmd == "align":
-        ms = _resolve_path(args.music_source, "MUSIC_SOURCE_DIR")
-        la = _resolve_path(args.lyrics_archive, "LYRICS_ARCHIVE_DIR")
-        res = align_job(
-            music_source=ms,
-            lyrics_archive=la,
-            work_root=Path(args.work_root).resolve(),
-            job_name=args.job,
-            studio_url=args.studio_url,
-            mcp_url=args.mcp_url,
-            song_ids=args.song_ids,
-            limit=args.limit,
-            keep_project=args.keep_project,
-        )
-        print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

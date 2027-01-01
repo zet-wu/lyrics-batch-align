@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 
-from .handoff import begin_review, digest, package_rows, read, save
+from .handoff import DEFAULT_REMOTE_ROOT, begin_review, digest, package_rows, read, save
 from .languages import load_profiles, pronunciation, review_change
 from .multilingual import config_digest, overrides
 from .review_notes import collect_notes, review_rows
@@ -22,7 +22,8 @@ def profiles_for(job):
     return load_profiles(path) if path.is_file() else {}
 
 
-def pack(job, *, sessions=1, chunk_size=60, upload=None, include_all=False, focus=""):
+def pack(job, *, sessions=1, chunk_size=60, upload=None, include_all=False, focus="",
+         remote_root=DEFAULT_REMOTE_ROOT):
     profiles = profiles_for(job)
     requests = {"sound": [], "tone": []}
     targets, snapshots = {}, {}
@@ -54,7 +55,8 @@ def pack(job, *, sessions=1, chunk_size=60, upload=None, include_all=False, focu
     if not any(requests.values()):
         return {"files": 0}
     count = package_rows(job, STAGE, {k: (HEADER, v) for k, v in requests.items()},
-                         sessions=sessions, chunk_size=chunk_size, focus=focus, upload=upload, targets=targets)
+                         sessions=sessions, chunk_size=chunk_size, focus=focus, upload=upload, targets=targets,
+                         remote_root=remote_root)
     save(job / STAGE / "snapshots.json", snapshots)
     return {"files": count, **{k: len(v) for k, v in requests.items()}}
 
@@ -71,8 +73,8 @@ def patch(line, unit, value):
         line["ruby"].append(ruby)
 
 
-def apply(job, download=None):
-    groups = begin_review(job, STAGE, download)
+def apply(job, download=None, remote_root=DEFAULT_REMOTE_ROOT):
+    groups = begin_review(job, STAGE, download, remote_root=remote_root)
     profiles = profiles_for(job)
     expected = {}
     results = {}
@@ -156,6 +158,7 @@ def main(argv=None):
     for command in (make, receive):
         command.add_argument("--job-dir", required=True, type=Path)
         command.add_argument("--rclone-remote", default="gdrive")
+        command.add_argument("--remote-root", default=DEFAULT_REMOTE_ROOT)
     make.add_argument("--sessions", type=int, default=1)
     make.add_argument("--chunk-size", type=int, default=60)
     make.add_argument("--all-readings", action="store_true")
@@ -165,7 +168,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "pack":
         report = pack(args.job_dir, sessions=args.sessions, chunk_size=args.chunk_size, focus=args.focus,
-                      include_all=args.all_readings, upload=args.rclone_remote if args.upload else None)
+                      include_all=args.all_readings, upload=args.rclone_remote if args.upload else None,
+                      remote_root=args.remote_root)
     else:
-        report = apply(args.job_dir, args.rclone_remote if args.download else None)
+        report = apply(args.job_dir, args.rclone_remote if args.download else None, remote_root=args.remote_root)
     print(json.dumps(report, ensure_ascii=False, indent=2))
