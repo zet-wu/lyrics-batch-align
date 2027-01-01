@@ -4,7 +4,7 @@
 
 批量打轴用到 Lazulite 的声学模型和 Studio 的分词、注音、融合与导出功能。下面按 Linux、Python 3.13、CUDA、Node.js 和 pnpm 举例。建议使用 Studio 的服务端环境，把三个项目放在同一个父目录下。已有可运行的 Studio 源码环境可直接复用。
 
-从 lyric-agent 根目录开始，按实际目录调整路径。
+从 Lazulite Lyrics Batch Align 仓库根目录开始，按实际目录调整路径。
 
 ```sh
 agent="$PWD"
@@ -42,6 +42,8 @@ lyric-batch produce --job-dir "$job" --music-source "$MUSIC_SOURCE_DIR" \
 ```
 
 `--preview-pending` 允许有正文、原行对应完整的待核曲试对齐。先检查 `prep-result.json`、`prep/` 里的猜音和漏注音，再看 `align_diag/` 中整行挤压、极短词和大幅漂移的位置。已有用户修订时先保存副本。`produce` 会更新所选曲目的暂存 TTML。
+
+想比较不同模型或人声分离方法，可以用 [lyric-auto-report 的日语测试集](https://github.com/zet-wu/lyric-auto-report/tree/main/datasets)。`j01` 到 `j20` 都有录音和人工 TTML。`j14` 和 `j15` 是同一首歌的两种编曲，适合听配器变化后哪些字更难对准。
 
 人声几乎消失或多行连续挤在一起时，可以指定曲号做 Demucs 对照。先比较诊断，决定采用时才追加 `--apply`。只和原 LRC 不一致时先听唱段。
 

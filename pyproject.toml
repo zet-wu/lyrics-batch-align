@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lyric-batch"
 version = "0.2.0"
-description = "Batch TTML lyric cleaning, status indexing, and alignment workflow for local music libraries"
+description = "Lazulite Lyrics Batch Align"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

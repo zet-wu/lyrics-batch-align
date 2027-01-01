@@ -1,4 +1,4 @@
 interface:
-  display_name: "逐字歌词制作"
+  display_name: "Lazulite Lyrics Batch Align"
   short_description: "批量校订曲库歌词、制作逐字 TTML，整理需要试听的片段"
   default_prompt: "请用 $lyric-batch 盘点这张专辑的歌词和已有 TTML，先列出需要校订的曲目。"
