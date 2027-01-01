@@ -2,7 +2,7 @@
 
 本仓库是一套工具和 Skill 的合集，旨在高效率地为大批量的歌曲和歌词做逐字/逐音节的对齐，生产出大量直接可用于播放器的 TTML 歌词，同时保证相当的准确度，以及识别异常以备复核和评估分级。
 
-[Lazulite TTML 歌词站](https://ttml.uzewt.de)使用本套工作流，在数天内完成了近千首 TTML 的生成（包含了预实验、改进的时间，实际最终批量速度约 50~80 首/h）。
+[Lazulite TTML 歌词站](https://ttml.uzewt.de)使用本套工作流，在数天内完成了近千首 TTML 的生成（包含了预实验、流程改进的时间，实际最终批量速度约 50~80 首/h，歌词站的部分歌词使用早期版本的工作流完成，可能在准确率方面有所不足，欢迎指出）。
 
 ## 它是怎么工作的
 
@@ -172,3 +172,9 @@ lyric-batch report --job-dir runs/clean/spring
 | 读音映射设计与实验依据（MMS_FA、`yale_like`、方言迁移） | [skills/lyric-batch/references/reading-mapping.md](skills/lyric-batch/references/reading-mapping.md) |
 | 质量分级规则、阈值调整与听审排查方法 | [skills/lyric-batch/references/listening.md](skills/lyric-batch/references/listening.md) |
 | 自定义语种与读音映射配置示例 | [examples/languages.toml](examples/languages.toml) |
+
+## 致谢
+
+- 感谢本工作流所用到的所有模型的开发者，以及这些模型的训练数据的提供者与整理者。
+- 特别感谢 @Jerry-at-GH 在 [karatimer](https://github.com/Jerry-at-GH/karatimer) 中所提供的模型以及多模型融合的思路。
+- 感谢已逝的麻枝准先生，你那振奋人心的歌曲慰藉和激励了我的心灵，令我领略到了音乐的力量。
