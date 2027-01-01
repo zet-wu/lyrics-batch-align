@@ -66,6 +66,10 @@ def test_local_packet_and_missing_reply(tmp_path, library):
     assert h.read(job / "manifest.json")[0]["origin"] == "sidecar"
     assert "核对短版" in (job / "PROMPT.md").read_text()
     assert "Google Drive" not in (job / "START.md").read_text()
+    assert str(job) not in (job / "START.md").read_text()
+    start = h.status(job)["stages"]["clean"]["sessions"][0]["local_start"]
+    assert str(job.resolve()) in start and "PROMPT.md" in start and "output/" in start
+    assert "子代理" in start and "夜空" not in start and "核对短版" not in start
     assert "夜空" in (job / "input/batch_01.txt").read_text()
     first = {"song_id": "S001", "status": "ok", "opening": {"first_src": 1, "review": True},
              "metadata": {"artists": ["A"]}, "pre_tier": "solo", "lines": [{"src": 1, "text": "夜空"}]}
@@ -73,8 +77,11 @@ def test_local_packet_and_missing_reply(tmp_path, library):
     with pytest.raises(ValueError, match="Incomplete"):
         pull_and_verify(archive, tmp_path, "album")
     assert not any((job / "cleaned_songs").iterdir())
-    assert h.status(job)["stages"]["clean"]["sessions"][0]["missing_files"] == ["batch_02_cleaned.txt"]
+    session = h.status(job)["stages"]["clean"]["sessions"][0]
+    assert session["missing_files"] == ["batch_02_cleaned.txt"]
+    assert "batch_02.txt" in session["local_start"] and "batch_01.txt" not in session["local_start"]
     h.save(job / "output/batch_02_cleaned.txt.txt", [dict(first, song_id="S002")])
+    assert "local_start" not in h.status(job)["stages"]["clean"]["sessions"][0]
     report = pull_and_verify(archive, tmp_path, "album")
     assert report["songs_review"] == 2
     path = job / "cleaned_songs/S001.json"
@@ -87,6 +94,25 @@ def test_local_packet_and_missing_reply(tmp_path, library):
     (job / "input/batch_02.txt").write_text("changed")
     with pytest.raises(ValueError, match="input changed"):
         pull_and_verify(archive, tmp_path, "album")
+
+
+@pytest.mark.parametrize("stage", ["reading-review", "polyphone", "line-split"])
+def test_local_review_prompt_is_scoped_to_one_pending_packet(tmp_path, stage):
+    job = tmp_path / "local jobs" / "spring"
+    job.mkdir(parents=True)
+    rows = [{"song_id": sid, "text": "夜空"} for sid in ["S001", "S002"]]
+    h.save(job / "manifest.json", rows)
+    h.package_rows(job, stage, {"items": ("header", rows)}, sessions=2, chunk_size=1,
+                   focus="", upload=None, targets={row["song_id"]: job / "manifest.json" for row in rows})
+    first, second = h.packets(job / stage)
+    (first / "output/items-01.txt").write_text("[]")
+    done, pending = h.status(job)["stages"][stage]["sessions"]
+    assert "local_start" not in done
+    assert str(second.resolve()) in pending["local_start"]
+    assert str(first.resolve()) not in pending["local_start"]
+    assert "夜空" not in pending["local_start"]
+    h.save(job / stage / "apply_report.json", {})
+    assert "local_start" not in h.status(job)["stages"][stage]["sessions"][1]
 
 
 def test_same_song_stays_together_and_respects_locks(tmp_path):

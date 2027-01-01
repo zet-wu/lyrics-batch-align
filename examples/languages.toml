@@ -1,0 +1,59 @@
+# 什么时候要用这份文件？
+#
+# 粤拼写对了，播放器里的字却常常提前亮起，可以试着换一种拼写给对齐模型。
+# 如果用的是粤拼和 MMS_FA，工具已经默认启用 yale_like，直接用 yue 就行。
+# 这份文件用来比较原拼写、内置方案和自己挑选的规则。三种方案都保留原注音。
+#
+# 在仓库根目录试跑下面三条命令，无需音频。看输出中的 mms_input。
+# lyric-batch language yue-raw   ngaa4 ngo5 ng5 jyu4 --config examples/languages.toml
+# lyric-batch language yue       ngaa4 ngo5 ng5 jyu4 --config examples/languages.toml
+# lyric-batch language local-yue ngaa4 ngo5 ng5 jyu4 --config examples/languages.toml
+#
+# 用到实际歌曲时，把选中的配置放到作业目录的 languages.toml，和 manifest.json 同级。
+# 在校订稿的歌曲、行或单个注音上写相应的 language，改完用 prep --force 重新准备。
+# 规则的来由和试听方法见 skills/lyric-batch/references/reading-mapping.md。
+
+# ① 原始粤拼。关闭内置改写，作为对照。
+[language.yue-raw]
+base = "yue"
+mapping = "raw"
+
+# ② 粤拼配合 MMS_FA 的默认方案。可省略这一节。
+# 例如「如」的注音是 jyu4，音译是 jyu，送去对齐的是 yu4，解码时再去掉调号。
+[language.yue]
+mapping = "yale_like"
+
+# ③ 自己选规则。下面是假设试听后只想调整部分音节的例子。
+# 从原拼写开始，便于判断每条规则的效果。local-yue 是自定义名称。
+[language.local-yue]
+base = "yue"
+xml_lang = "yue"
+mapping = "raw"
+
+# 英语和汉语拼音的 ng 常在音节末尾。粤拼用它起头时，试试同为鼻音的 n。
+# ngaa4 变成 naa4，自成音节的 ng5 保留原样。
+[language.local-yue.onsets]
+"ng" = "n"
+
+# 整个音节的例外优先，键用原注音，包含调号。
+# 假设录音里的 ngo5 原本就对得准，保留 ngo5。
+# 粤拼 j 的发音像英语 yes 开头的 y。先单独试 jyu4 → yu4。
+[language.local-yue.inputs]
+"ngo5" = "ngo5"
+"jyu4" = "yu4"
+
+# ④ 人造语言示例。没有现成词典时，可以分别指定正文的读法、模型输入和音译。
+# lyric-batch language island lúmi --config examples/languages.toml
+# 这条命令从读音开始预览。实际跑 prep 时，工具才会从正文 Lumi 查出读音 lúmi。
+[language.island]
+base = "custom"
+xml_lang = "art"
+
+[language.island.readings]
+"Lumi" = "lúmi"
+
+[language.island.inputs]
+"lúmi" = "lumi"
+
+[language.island.roman]
+"lúmi" = "lumi"

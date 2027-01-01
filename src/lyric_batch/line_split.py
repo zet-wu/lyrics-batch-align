@@ -414,6 +414,37 @@ def split_p_element(
     return new_ps
 
 
+def _split_roman_track(root, original_keys, new_lines):
+    """Move timed romanization with its parent spans, preserving custom spellings."""
+    ns = "{" + _ITUNES_NS + "}"
+    for track in root.iter(ns + "transliteration"):
+        for old in list(track):
+            key = old.get("for")
+            if key not in original_keys:
+                raise ValueError(f"Unknown romanization line: {key}")
+            group = new_lines[original_keys.index(key)]
+            if len(group) == 1:
+                old.set("for", group[0].get(_XML_ID))
+                continue
+            if (old.text or "").strip() or not len(old):
+                raise ValueError(f"{key}: split before adding untimed romanization")
+            pieces = {}
+            for child in old:
+                bounds = _span_times_ms(child)
+                matches = [p for p in group if bounds[0] is not None and bounds[1] is not None
+                           and _parse_clock_ms(p.get("begin")) <= bounds[0]
+                           and bounds[1] <= _parse_clock_ms(p.get("end"))]
+                if len(matches) != 1:
+                    raise ValueError(f"{key}: cannot match romanization to a split line")
+                lid = matches[0].get(_XML_ID)
+                pieces.setdefault(lid, ET.Element(old.tag, {**old.attrib, "for": lid})).append(child)
+            index = list(track).index(old)
+            track.remove(old)
+            for n, part in enumerate(pieces.values()):
+                part[-1].text = (part[-1].text or "").rstrip()
+                track.insert(index + n, part)
+
+
 def apply_line_splits(
     *,
     job_dir: Path,
@@ -495,6 +526,8 @@ def apply_line_splits(
         has_head_trans = bool(head_trans or head_bg_trans)
         orig_ps = [c for c in list(div) if c.tag == f"{{{_TTML_NS}}}p"]
         new_entries: list[tuple[ET.Element, str | None, list[tuple[str | None, str]]]] = []
+        original_keys = [p.get(f"{{{_ITUNES_NS}}}key") or p.get(_XML_ID) or f"line-{i}"
+                         for i, p in enumerate(orig_ps, 1)]
         changed_song = False
 
         for lnum, p in enumerate(orig_ps, 1):
@@ -575,6 +608,10 @@ def apply_line_splits(
                         mapped_bgt.append((target_bg_id, bg_text))
                 if ht_val or mapped_bgt:
                     new_head_trans.append((lid, ht_val, mapped_bgt))
+            _split_roman_track(root, original_keys, [
+                [new_entries[n-1][0] for n in line_numbers[f"{sid}-L{i}"]]
+                for i in range(1, len(orig_ps)+1)
+            ])
             # Synchronously rebuild <itunes:translations> in a single <translation> track per language
             tr_container = root.find(f".//{{{_ITUNES_NS}}}translations")
             if tr_container is not None:

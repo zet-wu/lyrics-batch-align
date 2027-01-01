@@ -31,10 +31,13 @@ def main() -> None:
 
 def _main() -> None:
     modules = {
+        "report": ("report", "Summarize alignment grades and listening priorities"),
+        "polyphone": ("polyphone", "Review ambiguous or manually supplied pronunciations"),
         "reading": ("reading_audit", "Prepare or apply Japanese reading reviews"),
         "split": ("line_split", "Prepare or apply display line breaks"),
         "emissions": ("emissions", "Cache full-song RomajiASR readings"),
         "rescue": ("demucs_rescue", "Compare alternate vocals for difficult passages"),
+        "transliterate": ("transliterate", "Add timed romanization to a copy of an existing TTML"),
         "romanize": ("romanize", "Merge timed romanization from Studio"),
         "language": ("languages", "Inspect pronunciation, display and alignment forms"),
     }
@@ -46,20 +49,24 @@ def _main() -> None:
             raise SystemExit(f"Missing {exc.name}. See README for the full Studio environment.") from exc
         module.main(sys.argv[2:])
         return
-    parser = argparse.ArgumentParser(prog="lyric-batch", description="Batch TTML lyric workflow CLI")
+    parser = argparse.ArgumentParser(prog="lyric-batch", description="Lazulite Lyrics Batch Align")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     for name, (_, description) in modules.items():
         sub.add_parser(name, help=description)
-    info = sub.add_parser("job", help="List outstanding files and reports for a job")
+    info = sub.add_parser("job", help="Show missing files, local review prompts and reports")
     info.add_argument("--job-dir", type=Path, required=True)
     decision = sub.add_parser("confirm", help="Record a review decision for the current cleaned text")
     decision.add_argument("--job-dir", required=True, type=Path)
     decision.add_argument("--song-ids", nargs="+", required=True)
     decision.add_argument("--reason", required=True)
-    prod = sub.add_parser("produce", help="Align prepared Japanese songs into archive_stage")
-    for arg in ("job-dir", "music-source", "models-root", "bs-dir", "game-dir"):
+    prod = sub.add_parser("produce", help="Align prepared songs into archive_stage")
+    for arg in ("job-dir", "music-source", "models-root", "bs-dir"):
         prod.add_argument("--" + arg, type=Path, required=True)
+    prod.add_argument("--game-dir", type=Path, help="Required only for the Japanese pipeline")
+    prod.add_argument("--bs-input", choices=("stereo", "mono16"), default="stereo",
+                      help="Input to BS for multilingual songs: 44.1 kHz stereo or 16 kHz mono")
+    prod.add_argument("--demucs-dir", type=Path, help="Compare a second vocal source for multilingual songs")
     prod.add_argument("--device", default="cuda")
     prod.add_argument("--song-ids", nargs="+")
     archive = sub.add_parser("archive", help="Validate staged results, optionally copy them to the library")
@@ -109,7 +116,9 @@ def _main() -> None:
     p_status.add_argument("--lyrics-archive", default=None)
     p_status.add_argument("--folder", default=None)
 
-    p_prep = sub.add_parser("prep", help="Stage 0 CPU prep: segment words, apply Sudachi readings, segment ruby")
+    p_prep = sub.add_parser("prep", help="Prepare words and readings for the selected languages")
+    p_prep.add_argument("--dictionary-root", type=Path, help="Studio dictionaries directory with active.json")
+    p_prep.add_argument("--english-dictionary", type=Path, help="Karatimer english.tsv.gz")
     p_prep.add_argument("--lyrics-archive", default=None)
     p_prep.add_argument("--work-root", default="runs/clean")
     p_prep.add_argument("--job", required=True)
@@ -207,7 +216,8 @@ def _main() -> None:
     elif args.cmd == "prep":
         la = _resolve_path(args.lyrics_archive, "LYRICS_ARCHIVE_DIR")
         options = dict(lyrics_archive=la, work_root=Path(args.work_root).resolve(), job_name=args.job,
-                       song_ids=args.song_ids, force=args.force, preview_pending=args.preview_pending)
+                       song_ids=args.song_ids, force=args.force, preview_pending=args.preview_pending,
+                       dictionary_root=args.dictionary_root, english_dictionary=args.english_dictionary)
         if args.studio_root:
             res = run_prep_with_temp_studio(studio_root=args.studio_root.resolve(), **options)
         else:

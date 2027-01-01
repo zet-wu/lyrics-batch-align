@@ -3,6 +3,8 @@ import argparse
 import json
 import re
 import unicodedata
+import tomllib
+from pathlib import Path
 
 
 def strip_diacritics(s: str) -> str:
@@ -52,29 +54,102 @@ def remap_for_mms(reading: str, lang: str) -> str:
     return body + tone
 
 
-def pronunciation(reading: str, lang: str) -> dict:
-    return {
-        "ruby": reading,
-        "roman": to_ascii_26_roman(reading),
-        "mms_input": remap_for_mms(reading, lang),
-    }
+BUILTIN = {"ja", "yue", "zh", "nan-tw", "nan-teochew", "en", "conlang", "custom"}
+SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
 
 
-def review_change(current, proposed, lang, *, locked=False):
-    """Only reuse times if the tone-stripped alignment input is identical."""
+def load_profiles(path: Path):
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if set(data) != {"language"} or not isinstance(data["language"], dict):
+        raise ValueError("Expected [language.code] in languages.toml")
+    profiles = data["language"]
+    for lang, spec in profiles.items():
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", lang) or not isinstance(spec, dict):
+            raise ValueError(f"Invalid language: {lang}")
+        if set(spec) - {"base", "mapping", "readings", "inputs", "onsets", "roman", "xml_lang"}:
+            raise ValueError(f"{lang}: unknown language option")
+        base = spec.get("base", lang)
+        if not isinstance(base, str) or base not in BUILTIN:
+            raise ValueError(f"{lang}: unknown base language")
+        mappings = ("raw", "default", "yale_like") if base == "yue" else ("raw", "default")
+        if spec.get("mapping", "default") not in mappings:
+            raise ValueError(f"{lang}: choose mapping from {', '.join(mappings)}")
+        if "xml_lang" in spec and (not isinstance(spec["xml_lang"], str) or not re.fullmatch(r"[A-Za-z]+(?:-[A-Za-z0-9]+)*", spec["xml_lang"])):
+            raise ValueError(f"{lang}: invalid xml_lang")
+        for name in ("readings", "inputs", "onsets", "roman"):
+            table = spec.get(name, {})
+            if not isinstance(table, dict) or not all(
+                k.strip() and isinstance(v, str) and v.strip() and
+                (name != "roman" or re.fullmatch("[a-z]+(?: [a-z]+)*", v)) for k, v in table.items()
+            ):
+                raise ValueError(f"{lang}: invalid {name} table")
+    return profiles
+
+
+def base_language(lang, profiles):
+    if not isinstance(lang, str):
+        raise ValueError("Language must be a string")
+    base = profiles.get(lang, {}).get("base", "yue" if lang == "yue-ja" else lang)
+    if base not in BUILTIN:
+        raise ValueError(f"Unknown language {lang}. Define it in languages.toml")
+    return base
+
+
+def xml_language(lang, profiles):
+    base = base_language(lang, profiles)
+    return profiles.get(lang, {}).get("xml_lang", {
+        "nan-tw": "nan", "nan-teochew": "nan", "conlang": "art", "custom": "und",
+    }.get(base, base))
+
+
+def segmental(reading, lang):
+    # Mandarin ü and ê, Taiwanese nasalization and vowel quality are not tones.
+    value = unicodedata.normalize("NFD", reading.lower().translate(SUPERSCRIPTS))
+    if lang not in {"zh", "yue", "nan-tw", "nan-teochew"}:
+        return reading
+    marks = "\u0300\u0301\u0304\u030c"
+    if lang in {"nan-tw", "nan-teochew"}:
+        marks += "\u0302\u030d\u0306"
+    value = "".join(c for c in value if c not in marks and not c.isdigit())
+    return unicodedata.normalize("NFC", value)
+
+
+def pronunciation(reading: str, lang: str, profiles=None) -> dict:
+    profiles = profiles or {}
+    base = base_language(lang, profiles)
+    spec = profiles.get(lang, {})
+    plain = segmental(reading, base)
+    ascii_reading = plain.replace("ü", "v") if base == "zh" else reading
+    roman = spec.get("roman", {}).get(reading, to_ascii_26_roman(ascii_reading))
+    model = reading if spec.get("mapping") == "raw" else remap_for_mms(reading, base)
+    # Apply only one rule. A syllabic nasal such as ng5 has no following vowel.
+    onsets = spec.get("onsets", {})
+    prefix = max((k for k in onsets if model.startswith(k) and model[len(k):len(k)+1].isalpha()),
+                 key=len, default="")
+    if prefix:
+        model = onsets[prefix] + model[len(prefix):]
+    return {"ruby": reading, "roman": roman, "mms_input": spec.get("inputs", {}).get(reading, model)}
+
+
+def review_change(current, proposed, lang, *, locked=False, profiles=None):
     if locked or current == proposed:
         return "keep"
-    before, after = (pronunciation(r, lang) for r in (current, proposed))
-    def alignment_text(item):
-        return re.sub("[0-9]", "", strip_diacritics(item["mms_input"]))
-    if (alignment_text(before) == alignment_text(after) and before["roman"] == after["roman"]):
-        return "update_display"
-    return "realign"
+    base = base_language(lang, profiles or {})
+
+    def key(value):
+        model = pronunciation(value, lang, profiles)["mms_input"]
+        return segmental(value, base), segmental(model, base)
+
+    return "update_display" if key(current) == key(proposed) else "realign"
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Preview Ruby, romanization and MMS_FA input")
-    parser.add_argument("lang", choices=["yue", "zh", "nan-tw", "nan-teochew"])
+    parser.add_argument("lang")
     parser.add_argument("readings", nargs="+")
+    parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
-    print(json.dumps([pronunciation(r, args.lang) for r in args.readings], ensure_ascii=False, indent=2))
+    profiles = load_profiles(args.config) if args.config else {}
+    print(json.dumps([pronunciation(r, args.lang, profiles) for r in args.readings], ensure_ascii=False, indent=2))

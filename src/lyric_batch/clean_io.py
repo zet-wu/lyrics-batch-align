@@ -591,9 +591,14 @@ def _restore_numbered_song(
         for ruby in line.get("ruby") or []:
             # Explicit offsets and split plans belong to validated reading review.
             ruby.pop("parts", None)
-            ruby.pop("occurrence", None)
+            if item.get("language") in (None, "ja") and not line.get("language") and not ruby.get("language"):
+                ruby.pop("occurrence", None)
             surface = ruby.get("surface")
             idx = text.find(surface, pos) if surface else -1
+            if "occurrence" in ruby and surface:
+                starts = [m.start() for m in re.finditer(re.escape(surface), text)]
+                n = ruby["occurrence"]
+                idx = starts[n-1] if type(n) is int and 1 <= n <= len(starts) else -1
             if idx < 0 or not ruby.get("reading"):
                 issues.append(f"invalid_ruby:{src}")
             else:
@@ -711,11 +716,11 @@ def pull_and_verify(
         for item in items:
             sid = item["song_id"]
             m_entry = manifest_by_sid[sid]
+            item["language"] = m_entry.get("language") or item.get("language")
             numbered = "source_count" in m_entry
             warnings = _restore_numbered_song(item, m_entry, raw_by_sid[sid], reference.get(sid)) if numbered else []
             rel = m_entry["rel_path"]
             item["rel_path"] = rel
-            item["language"] = m_entry.get("language")
             status = item.get("status", "ok")
             lines = item.get("lines") or []
             removed = item.get("removed_lines") or []
@@ -772,7 +777,8 @@ def pull_and_verify(
                 ("unknown_src", "duplicate_src", "unaccounted_src", "invalid_", "missing_web_source",
                  "check_status", "omission_marker", "out_of_order")
             ) for w in warnings)
-            if status in {"ok", "needs_review"} and not item.get("non_japanese") and item.get("language") in (None, "ja"):
+            from .multilingual import is_multilingual
+            if status in {"ok", "needs_review"} and not item.get("non_japanese") and not is_multilingual(item):
                 shape_changes = normalize_japanese_shapes(item)
                 if shape_changes:
                     item["shape_normalized_chars"] = shape_changes

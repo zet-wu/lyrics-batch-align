@@ -1,9 +1,10 @@
-"""Japanese batch production and explicit, non-overwriting archive writes."""
+"""Batch production and explicit, non-overwriting archive writes."""
 from collections import defaultdict
 import shutil
 from pathlib import Path
 
 from .handoff import digest, read, save
+from .multilingual import config_digest
 from .scan import _collect_pre_map, _norm_key, index_lock, load_index, save_index
 
 
@@ -19,6 +20,7 @@ def selected(job, ids):
 
 def produce(args):
     """Use one resident backend per stage. Re-decode whenever a snapshot changes."""
+    from .multi_align import produce_group
     from .game_notes import run_game_batch
     from .gpu_batch import stage1_separate_vocals, stage2_align_models, stage3_fuse_and_export
 
@@ -29,6 +31,7 @@ def produce(args):
             raise ValueError("Check the music source in locations.json")
     routes = read(job / "vocal_routes.json") if (job / "vocal_routes.json").exists() else {}
     groups = defaultdict(list)
+    multilingual = defaultdict(list)
     skipped = []
     for m in selected(job, args.song_ids):
         sid = m["song_id"]
@@ -37,7 +40,7 @@ def produce(args):
             skipped.append(sid)
             continue
         snapshot = read(prep)
-        if not snapshot.get("is_japanese"):
+        if not snapshot.get("is_japanese") and not snapshot.get("route"):
             skipped.append(sid)
             continue
         if snapshot.get("source_digest") != digest(job / "cleaned_songs" / f"{sid}.json"):
@@ -46,17 +49,32 @@ def produce(args):
             raise FileNotFoundError(m["rel_path"])
         if snapshot.get("unannotated_kanji"):
             raise ValueError(f"{sid}: resolve unannotated kanji before alignment")
+        if snapshot.get("route"):
+            if snapshot["config_digest"] != config_digest(job):
+                raise ValueError(f"{sid}: language rules changed, run prep --force")
+            previous = job / "align_diag" / f"{sid}_diag.json"
+            draft = job / "archive_stage" / Path(m["rel_path"]).with_suffix(".ttml")
+            if draft.is_file() and (not previous.exists() or digest(draft) != read(previous).get("draft_digest")):
+                raise ValueError(f"{sid}: move the edited or split draft aside before producing again")
+            multilingual[snapshot["route"]].append(sid)
+            continue
         route = routes.get(sid, {})
         run = Path(route["exp_dir"]).resolve() if route.get("route", "bs") != "bs" else job
         if run != job and (run / "prep").resolve() != (job / "prep").resolve():
             raise ValueError(f"{sid}: check selected vocal route in vocal_routes.json")
         groups[run].append(sid)
-    if not groups:
-        raise ValueError("No prepared Japanese songs. Check prep results and language.")
+    if not groups and not multilingual:
+        raise ValueError("No prepared songs. Check prep results and language.")
+    if groups and not args.game_dir:
+        raise ValueError("Japanese alignment requires --game-dir")
     archive = job / "archive_stage"
     archive.mkdir(exist_ok=True)
     results = []
     (job / "align_diag").mkdir(exist_ok=True)
+    for route, ids in multilingual.items():
+        stage1_separate_vocals(args.music_source.resolve(), job, args.bs_dir, ids, args.device,
+                               precise=True, mono16=args.bs_input == "mono16")
+        results.append(produce_group(job, args, ids, route))
     for run, ids in groups.items():
         if run == job:
             stage1_separate_vocals(args.music_source.resolve(), job, args.bs_dir, ids, args.device)
@@ -89,7 +107,8 @@ def confirm(job, ids, reason):
         clean = job / "cleaned_songs" / f"{sid}.json"
         if not read(clean).get("can_preview"):
             raise ValueError(f"{sid}: fix structural errors first")
-        decisions[sid] = {"source_digest": digest(clean), "reason": reason.strip()}
+        decisions[sid] = {"source_digest": digest(clean), "config_digest": config_digest(job),
+                          "reason": reason.strip()}
     save(path, decisions)
     return {"confirmed": ids}
 
@@ -117,7 +136,15 @@ def archive_job(job, archive, ids=None, write=False):
             clean = job / "cleaned_songs" / f"{sid}.json"
             diag = read(job / "align_diag" / f"{sid}_diag.json")
             current = digest(clean)
-            approved = decisions.get(sid, {}).get("source_digest") == current
+            if "config_digest" in diag:
+                if diag["config_digest"] != config_digest(job):
+                    raise ValueError(f"{sid}: language rules changed, realignment required")
+                review = job / "align_diag" / f"{sid}_review.json"
+                if review.exists() and read(review).get("unresolved"):
+                    raise ValueError(f"{sid}: unresolved timing errors")
+            decision = decisions.get(sid, {})
+            approved = (decision.get("source_digest") == current
+                        and decision.get("config_digest") == config_digest(job))
             if diag.get("source_digest") != current or (read(clean).get("status") != "ok" and not approved):
                 raise ValueError(f"{sid}: review or realignment required")
             path = Path(rel).with_suffix(".ttml")
@@ -143,6 +170,6 @@ def archive_job(job, archive, ids=None, write=False):
                 if digest(dest) != digest(src):
                     raise IOError(dest)
                 row.update({k: diag[k] for k in ("tier_final", "status", "metrics", "archive_path")})
-                row.setdefault("language", "ja")
+                row["language"] = diag.get("language", "ja")
                 save_index(index, data)
     return {"written": write, "files": {k: str(v[1]) for k, v in planned.items()}}

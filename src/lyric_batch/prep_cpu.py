@@ -580,6 +580,8 @@ def prep_job(
     force: bool = False,
     preview_pending: bool = False,
     password: str | None = None,
+    dictionary_root: Path | None = None,
+    english_dictionary: Path | None = None,
 ) -> dict[str, Any]:
     job_dir = work_root / job_name
     manifest = json.loads((job_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -595,7 +597,10 @@ def prep_job(
         want = set(song_ids)
         selected = [m for m in manifest if m["song_id"] in want]
 
-    client = StudioClient(studio_url=studio_url, mcp_url=mcp_url, password=password)
+    from .multilingual import LanguagePrep, is_multilingual
+    from .handoff import save
+    multi = LanguagePrep(job_dir, dictionary_root, english_dictionary)
+    client = None
     t0 = time.monotonic()
     prepared_cnt = 0
     skipped_cnt = 0
@@ -614,7 +619,7 @@ def prep_job(
             if not clean_file.is_file():
                 continue
             song = json.loads(clean_file.read_text(encoding="utf-8"))
-            if song.get("language") not in (None, "ja") or song.get("non_japanese"):
+            if song.get("non_japanese") and song.get("language") in (None, "ja"):
                 skipped_cnt += 1
                 continue
             if song.get("status") != "ok" and not (
@@ -624,6 +629,13 @@ def prep_job(
 
             pid = None
             try:
+                if is_multilingual(song):
+                    payload = multi.prepare(song, sid, rel, digest(clean_file), tracks.get(rel, {}).get("album") or "")
+                    save(out_path, payload)
+                    prepared_cnt += 1
+                    continue
+                if client is None:
+                    client = StudioClient(studio_url=studio_url, mcp_url=mcp_url, password=password)
                 proj = client.http.post(
                     f"{client.studio_url}/api/v1/projects",
                     json={"name": f"prep-{sid}"},
@@ -695,7 +707,8 @@ def prep_job(
                     except Exception:
                         pass
     finally:
-        client.close()
+        if client:
+            client.close()
 
     return {
         "prepared": prepared_cnt,
@@ -714,6 +727,8 @@ def run_prep_with_temp_studio(
     song_ids: list[str] | None = None,
     force: bool = False,
     preview_pending: bool = False,
+    dictionary_root: Path | None = None,
+    english_dictionary: Path | None = None,
     studio_port: int = 18000,
     mcp_port: int = 18174,
 ) -> dict[str, Any]:
@@ -777,6 +792,7 @@ def run_prep_with_temp_studio(
             mcp_url=mcp_url,
             song_ids=song_ids,
             force=force, preview_pending=preview_pending, password="batch",
+            dictionary_root=dictionary_root, english_dictionary=english_dictionary,
         )
         (job_dir / "prep-result.json").write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return res

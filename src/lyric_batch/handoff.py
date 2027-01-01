@@ -66,12 +66,12 @@ def write_packet(folder, remote, stage, count, focus="", upload=None, width=15):
         template += f"\n## 本批重点\n\n{focus.strip()}\n"
     (folder / "PROMPT.md").write_text(template + NOTES_PROMPT, encoding="utf-8")
     unit = "首" if stage == "clean" else "条"
-    name = {"clean": "歌词清洗", "reading-review": "读音复核", "line-split": "拆行"}[stage]
+    name = {"clean": "歌词清洗", "reading-review": "读音复核", "polyphone": "多音字复核", "line-split": "拆行"}[stage]
     start = (
         f"请阅读随附的 PROMPT.md，完成 input 下全部 {len(files)} 个文件的{name}，共 {count} {unit}。"
-        "按整首歌分组。如果可以并行，请将不同组交给独立的子任务，"
-        "由主任务核对编号并统一写入。也可逐组处理。"
-        "每完成一个文件就在 output 新建结果并回读。最后写一份 notes.md，汇报文件、数量和待听位置。"
+        "按整首歌分组。支持并允许使用子代理时，让各组独立核查，否则逐组处理。"
+        "由你统一核对编号，每完成一个文件就在 output 新建结果并回读。"
+        "把详细发现记在 output/notes.md，只回复完成数量、缺件和待听曲号。"
     )
     if upload:
         start = f"本次任务在 Google Drive 的 {remote}/。\n" + start
@@ -196,15 +196,29 @@ def begin_review(job, stage, remote, archive=None):
     return groups
 
 
+def local_start(folder: Path, remaining: list[str], *, resume: bool) -> str:
+    scope = "处理 input/ 的全部文件"
+    if resume:
+        scope = "本次只补做 input/ 中的 " + "、".join(remaining)
+    return (
+        f"你负责本地校订，任务目录是「{folder.resolve()}」。先读该目录的 PROMPT.md，{scope}。"
+        "允许时请用子代理按整首歌分组核查，每组只读分到的材料。无法分派就逐组处理。"
+        "由你核对编号，只在本目录的 output/ 新建缺少的结果并回读，补充 output/notes.md，保留已有内容。"
+        "不要执行 pull、apply 或归档。只回复完成数量、缺件和待听曲号，详细发现留在文件里。"
+    )
+
+
 def status(job):
     manifest = read(job / "manifest.json")
     result = {"job": str(job), "songs": len(manifest), "stages": {}}
     if (job / "decisions.json").exists():
+        from .multilingual import config_digest
         result["confirmed"] = sorted(sid for sid, record in read(job / "decisions.json").items()
-                                     if digest(job / "cleaned_songs" / f"{sid}.json") == record["source_digest"])
+                                     if digest(job / "cleaned_songs" / f"{sid}.json") == record["source_digest"]
+                                     and record.get("config_digest") == config_digest(job))
     if (job / "locations.json").exists():
         result["locations"] = read(job / "locations.json")
-    for stage in ("clean", "reading-review", "line-split"):
+    for stage in ("clean", "reading-review", "polyphone", "line-split"):
         root = job if stage == "clean" else job / stage
         if not root.exists():
             continue
@@ -213,9 +227,12 @@ def status(job):
         for folder in packets(root):
             names = {input_name(p) for p in result_files(folder / "output")}
             pending = [p.name for p in sorted((folder / "input").glob("*.txt")) if p.name not in names]
+            session = {"directory": str(folder), "missing_files": pending}
+            if pending and not report.exists() and (folder / "PROMPT.md").is_file():
+                session["local_start"] = local_start(folder, pending, resume=bool(names))
             if stage == "clean":
-                pending = [name.removesuffix(".txt") + "_cleaned.txt" for name in pending]
-            stage_info["sessions"].append({"directory": str(folder), "missing_files": pending})
+                session["missing_files"] = [name.removesuffix(".txt") + "_cleaned.txt" for name in pending]
+            stage_info["sessions"].append(session)
         result["stages"][stage] = stage_info
     for key, sub, suffix in (("prepared", "prep", "_snapshot.json"), ("aligned", "align_diag", "_diag.json")):
         result[key] = sum((job / sub / (m["song_id"] + suffix)).is_file() for m in manifest)

@@ -27,7 +27,7 @@ def collect_notes(job: Path, *, before: str = "") -> dict[str, list[str]]:
     by_song = {}
     sections = ["# 歌词复核备注"]
     for stage, root in (("clean", job), ("reading-review", job / "reading-review"),
-                        ("line-split", job / "line-split")):
+                        ("polyphone", job / "polyphone"), ("line-split", job / "line-split")):
         if stage == before:
             break
         folders = [root / "output", *sorted(root.glob("sessions/*/output")), *sorted(root.glob("s[0-9]*/output"))]

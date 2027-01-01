@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from .quality import grade, collapsed_line
+
 import numpy as np
 import soundfile as sf
 import torch
@@ -155,6 +157,8 @@ def stage1_separate_vocals(
     num_overlap: int = 2,
     batch_size: int = 4,
     use_bf16: bool = True,
+    precise: bool = False,
+    mono16: bool = False,
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from lazulite.audio.activity import VocalConfig, analyze_vocals
@@ -166,7 +170,8 @@ def stage1_separate_vocals(
         want = set(song_ids)
         manifest = [m for m in manifest if m["song_id"] in want]
 
-    cache_dir = job_dir / "vocals_cache"
+    cache_dir = job_dir / ("vocals_mono16" if mono16 else "vocals_cache")
+    input_opts = {"sample_rate": 16000, "channels": 1} if mono16 else {"sample_rate": 44100, "channels": 2}
     cache_dir.mkdir(parents=True, exist_ok=True)
 
     todo = [
@@ -193,15 +198,15 @@ def stage1_separate_vocals(
         gain = min(1.0, (1.0 - 2**-15) / peak) if peak > 0 else 1.0
         scaled = vocals.samples * gain
         tmp_flac = cache_dir / f"{sid}.flac.tmp"
-        sf.write(str(tmp_flac), scaled.T, vocals.sample_rate, subtype="PCM_16", format="FLAC")
+        sf.write(str(tmp_flac), scaled.T, vocals.sample_rate, subtype="PCM_24" if precise else "PCM_16", format="FLAC")
         os.replace(tmp_flac, cache_dir / f"{sid}.flac")
 
         analysis = analyze_vocals(vocals, config=VocalConfig())
         segs = [
             {
                 "id": s.id,
-                "beginMs": round(s.core_start * 1000),
-                "endMs": round(s.core_end * 1000),
+                "beginMs": s.core_start * 1000 if precise else round(s.core_start * 1000),
+                "endMs": s.core_end * 1000 if precise else round(s.core_end * 1000),
             }
             for s in analysis.segments
         ]
@@ -210,6 +215,7 @@ def stage1_separate_vocals(
             "duration_ms": round(duration_s * 1000),
             "sample_rate": vocals.sample_rate,
             "segments": segs,
+            "input": input_opts,
             "bs_fast": {"bf16": use_bf16, "num_overlap": num_overlap, "batch_size": batch_size},
         }
         (cache_dir / f"{sid}_segments.json").write_text(
@@ -221,7 +227,7 @@ def stage1_separate_vocals(
     try:
         with ThreadPoolExecutor(max_workers=2) as decode_pool, ThreadPoolExecutor(max_workers=2) as save_pool:
             # Prefetch first decoded audio
-            next_fut = decode_pool.submit(decode_audio, music_source / todo[0]["rel_path"], sample_rate=44100, channels=2)
+            next_fut = decode_pool.submit(decode_audio, music_source / todo[0]["rel_path"], **input_opts)
             save_futs: list[tuple[str, Any]] = []
 
             for idx, m in enumerate(todo, 1):
@@ -229,7 +235,7 @@ def stage1_separate_vocals(
                 t_song = time.monotonic()
                 audio = next_fut.result()
                 if idx < len(todo):
-                    next_fut = decode_pool.submit(decode_audio, music_source / todo[idx]["rel_path"], sample_rate=44100, channels=2)
+                    next_fut = decode_pool.submit(decode_audio, music_source / todo[idx]["rel_path"], **input_opts)
 
                 vocals = _fast_bs_separate(
                     separator, audio, num_overlap=num_overlap, batch_size=batch_size, use_bf16=use_bf16
@@ -240,7 +246,7 @@ def stage1_separate_vocals(
                 if len(save_futs) >= 3:
                     done_sid, f = save_futs.pop(0)
                     f.result()
-                print(f"  [{idx}/{len(todo)}] {sid} ({m['title'][:28]}) -> GPU {gpu_s:.1f}s", flush=True)
+                print(f"  [{idx}/{len(todo)}] {sid} ({m['title'][:28]}) -> {device} {gpu_s:.1f}s", flush=True)
 
             for done_sid, f in save_futs:
                 f.result()
@@ -565,6 +571,8 @@ def stage2_align_models(
     force: bool = False,
     acoustic_cache_dir: Path | None = None,
     acoustics_only: bool = False,
+    models=None,
+    prediction_dir: Path | None = None,
 ) -> None:
     from . import acoustic_cache
     if acoustics_only and acoustic_cache_dir is None:
@@ -585,7 +593,7 @@ def stage2_align_models(
 
     prep_dir = job_dir / "prep"
     cache_dir = vocals_cache_dir or (job_dir / "vocals_cache")
-    preds_root = job_dir / "preds"
+    preds_root = prediction_dir or job_dir / "preds"
     phon_dir = preds_root / "phonetics"
     phon_dir.mkdir(parents=True, exist_ok=True)
 
@@ -598,7 +606,7 @@ def stage2_align_models(
         "rest_token": False,
     }
 
-    for model_key, model_dirname in DEFAULT_MODELS:
+    for model_key, model_dirname in (models or DEFAULT_MODELS):
         model_dir = models_root / model_dirname
         model_meta = model_snapshot(model_dir)
         out_dir = preds_root / model_key
@@ -678,6 +686,12 @@ def stage2_align_models(
                         print(f"  [{model_key}] cached {idx}/{len(todo)} ({sid})", flush=True)
                     continue
                 prep_obj = json.loads((prep_dir / f"{sid}_snapshot.json").read_text(encoding="utf-8"))
+                if prep_obj.get("route") in {"english", "mms"}:
+                    from .multi_align import decode
+                    from .handoff import save
+                    timings = decode(prep_obj, model_key, acoustic, prepared, audio)
+                    save(out_dir / f"{sid}.json", {"song_id": sid, "model": model_key, "timings": timings})
+                    continue
                 snapshot = prep_obj["snapshot"]
                 projection = build_alignment_projection(
                     snapshot, False, model=model_meta, line_role="main", **m_reading
@@ -1070,21 +1084,9 @@ def _apply_timings_and_rules_to_ttml(
         total_non_punct += len(raw_durs)
         ultra_short_35 += sum(1 for d in raw_durs if d <= 35)
         raw_short45 = sum(1 for d in raw_durs if d <= 45)
-        is_collapsed_line = False
-        if len(raw_durs) >= 4:
-            max_run = cur = 0
-            for d in raw_durs:
-                if d <= 45:
-                    cur += 1
-                    if cur > max_run:
-                        max_run = cur
-                else:
-                    cur = 0
-            avg_d = sum(raw_durs) / len(raw_durs)
-            short_frac = raw_short45 / len(raw_durs)
-            if max_run >= 4 or avg_d < 65 or short_frac >= 0.5:
-                is_collapsed_line = True
-                collapsed_lines.append(p_idx + 1)
+        is_collapsed_line = collapsed_line(raw_durs)
+        if is_collapsed_line:
+            collapsed_lines.append(p_idx + 1)
 
         # Rule 1b (Phase 4 P2): Hard floor to eliminate ultra-short non-punctuation units across ALL lines
         if min_unit_ms > 0 and timed_entries:
@@ -1395,6 +1397,7 @@ def stage3_fuse_and_export(
             # LRC relative drift & non-Japanese detection from cleaned_songs (fixed bg-line alignment!)
             cleaned_file = job_dir / "cleaned_songs" / f"{sid}.json"
             c_lines: list[dict[str, Any]] = []
+            drift_points = []
             lrc_drift_lines = 0
             non_japanese = False
             rescued_blocks: list[dict[str, Any]] = []
@@ -1413,7 +1416,8 @@ def stage3_fuse_and_export(
                     c_by_num = {i: cl for i, cl in enumerate(c_lines, 1)}
                     non_bg_c = [l for l in c_lines if not l.get("bg")]
                     def _calc_drift(pm: dict[str, Any]) -> int:
-                        s_diffs: list[int] = []
+                        drift_points.clear()
+                        offsets = {}
                         nb_idx = 0
                         for info in pm.get("main_line_infos") or []:
                             if info["is_bg"]:
@@ -1424,11 +1428,14 @@ def stage3_fuse_and_export(
                             pb = info["begin_ms"]
                             rb = _parse_lrc_ms(cl.get("time")) if cl else None
                             if pb is not None and rb is not None:
-                                s_diffs.append(pb - rb)
+                                offsets[info["p_num"]] = (pb, pb - rb)
+                        s_diffs = [d for pb, d in offsets.values()]
                         if not s_diffs:
                             return 0
                         med = sorted(s_diffs)[len(s_diffs) // 2]
-                        return sum(1 for d in s_diffs if abs(d - med) >= 2500)
+                        drift_points.extend(dict(line=i, begin_ms=pb, offset_ms=d)
+                                            for i, (pb, d) in offsets.items() if abs(d - med) >= 2500)
+                        return len(drift_points)
 
                     lrc_drift_lines = _calc_drift(post_m)
                     if post_m["collapsed_lines"] or lrc_drift_lines > 0:
@@ -1453,39 +1460,8 @@ def stage3_fuse_and_export(
             guessed_cnt = len(prep_obj.get("guessed_readings") or [])
             unannot_cnt = len(prep_obj.get("unannotated_kanji") or [])
             ratio_true_risk = (true_risk_300 + unresolved) / total_units
-            ratio_150 = (gt150 + unresolved) / total_units
             collapsed_cnt = len(post_m["collapsed_lines"])
             ultra_short_ratio = float(post_m["ultra_short_ratio"])
-
-            # Do not blindly hard-lock clean multi_overlap songs (e.g. unison chorus) into T3
-            overlap_degraded = pre_tier == "multi_overlap" and (
-                ratio_true_risk > 0.06 or collapsed_cnt >= 2 or lrc_drift_lines >= 3
-            )
-            if (
-                overlap_degraded
-                or non_japanese
-                or ratio_true_risk > 0.15
-                or collapsed_cnt >= 5
-                or ultra_short_ratio >= 0.08
-                or lrc_drift_lines >= 6
-            ):
-                tier_final, new_status = "T3", "degraded_t3"
-            elif has_bg or collapsed_cnt >= 2 or ultra_short_ratio >= 0.05 or lrc_drift_lines >= 2:
-                tier_final, new_status = "T2", "aligned_t2_pending_bg" if has_bg else "aligned_t2_anomaly"
-            elif (
-                unannot_cnt == 0
-                and guessed_cnt == 0
-                and ratio_true_risk <= 0.02
-                and unresolved == 0
-                and ratio_150 <= 0.12
-                and phon_anom == 0
-                and collapsed_cnt == 0
-                and ultra_short_ratio < 0.03
-                and lrc_drift_lines == 0
-            ):
-                tier_final, new_status = "T0", "aligned_t0"
-            else:
-                tier_final, new_status = "T1", "aligned_t1_pending_refine"
 
             mirrored_rel = os.path.splitext(rel)[0] + ".ttml"
             out_ttml_path = lyrics_archive / mirrored_rel
@@ -1519,11 +1495,21 @@ def stage3_fuse_and_export(
                 "collapsed_lines": post_m["collapsed_lines"],
                 "rescued_blocks": rescued_blocks,
                 "lrc_drift_lines": lrc_drift_lines,
+                "line_drift": drift_points,
+                "background_lines": [
+                    dict(line=row["p_num"], begin_ms=row["begin_ms"])
+                    for row in post_m["main_line_infos"]
+                    if row["is_bg"] or (prep_obj.get("source_lines") or {}).get(
+                        row["line_id"], {}).get("background_ids")
+                ],
+                "collapsed_starts": {str(row["p_num"]): row["begin_ms"]
+                                     for row in post_m["main_line_infos"] if row["collapsed"]},
                 "drift_only_anomaly": drift_only_anomaly,
                 "non_japanese": non_japanese,
                 "has_bg": has_bg,
                 "used_game_notes": bool(g_notes),
             }
+            tier_final, new_status, metrics["grade_reasons"] = grade(metrics, pre_tier)
             (diag_dir / f"{sid}_diag.json").write_text(
                 json.dumps(
                     {
